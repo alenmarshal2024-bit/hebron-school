@@ -19,7 +19,18 @@ export async function hashPassword(password){
   const out=await pbkdf2(password,salt,PBKDF2_ITERATIONS);
   return `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${toHex(salt)}$${toHex(out)}`;
 }
+// Accounts created by the earlier Netlify version use scrypt hashes. They are still accepted, and
+// login upgrades them to PBKDF2 (see needsRehash) so the heavier scrypt check runs only once per account.
+async function verifyLegacyScrypt(password,stored){
+  const parts=stored.split('$');if(parts.length!==4||parts[1]!=='16384')return false;
+  const expected=fromHex(parts[3]);if(!expected||expected.length!==64)return false;
+  const {scrypt}=await import('node:crypto');
+  const actual=await new Promise((res,rej)=>scrypt(String(password??''),parts[2],64,{N:16384,r:8,p:1},(e,k)=>e?rej(e):res(new Uint8Array(k))));
+  return equal(expected,actual);
+}
+export function needsRehash(stored){return typeof stored==='string'&&!stored.startsWith(`pbkdf2-sha256$${PBKDF2_ITERATIONS}$`);}
 export async function verifyPassword(password,stored){
+  if(typeof stored==='string'&&stored.startsWith('scrypt$'))return verifyLegacyScrypt(password,stored);
   if(typeof stored!=='string'||!stored.startsWith('pbkdf2-sha256$'))return false;
   const parts=stored.split('$');if(parts.length!==4)return false;
   const iterations=Number(parts[1]);if(!Number.isInteger(iterations)||iterations<10000||iterations>PBKDF2_ITERATIONS)return false;

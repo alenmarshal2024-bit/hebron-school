@@ -1,4 +1,4 @@
-import { hashPassword,verifyPassword,randomPassword,randomToken,tokenHash,emailKey,readCookie,cookieForSession,clearCookie,ROLES,authorized } from './security.mjs';
+import { hashPassword,verifyPassword,needsRehash,randomPassword,randomToken,tokenHash,emailKey,readCookie,cookieForSession,clearCookie,ROLES,authorized } from './security.mjs';
 import { previewRows,validateStudent } from './csv.mjs';
 import { toPaise } from './finance.mjs';
 const tz='Asia/Kolkata';const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:tz});
@@ -79,6 +79,7 @@ export async function handleApi({method,path,headers={},body='',db,env=globalThi
       const res=await q(db,"SELECT id,school_id,email,name,password_hash,roles,status,must_change_password,profile_complete FROM staff_users WHERE email=$1 AND status <> 'disabled' LIMIT 1",[email]);
       const u=res.rows[0];
       if(!u||!await verifyPassword(password,u.password_hash))return fail(401,'Incorrect email or password');
+      if(needsRehash(u.password_hash))await q(db,'UPDATE staff_users SET password_hash=$1,updated_at=now() WHERE id=$2',[await hashPassword(password),u.id]);
       const token=randomToken();
       await q(db,"INSERT INTO sessions(staff_id,token_hash,expires_at) VALUES($1,$2,now()+interval '7 days')",[u.id,await tokenHash(token)]);
       return reply(200,{user:actorView(u)}, {'Set-Cookie':cookieForSession(token)});

@@ -87,6 +87,20 @@ test('Password hashes use PBKDF2 within Cloudflare limits and reject unknown for
  const h=await hashPassword('StrongSecret!2026');assert.match(h,/^pbkdf2-sha256\$100000\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
  assert.equal(await verifyPassword('StrongSecret!2026','scrypt$16384$aa$bb'),false);
  assert.equal(await verifyPassword('StrongSecret!2026',h.replace('100000','999999')),false);
+ assert.equal(await verifyPassword('StrongSecret!2026','md5$abc'),false);
+});
+test('Old scrypt passwords from the Netlify version still work and are upgraded at login',async()=>{
+ const {scryptSync}=await import('node:crypto');
+ const old='scrypt$16384$0011223344556677$'+scryptSync('OldPassword2026','0011223344556677',64,{N:16384,r:8,p:1}).toString('hex');
+ assert.equal(await verifyPassword('OldPassword2026',old),true);assert.equal(await verifyPassword('WrongPassword1',old),false);
+ let upgraded=null;
+ const db={query:async(sql,params)=>{
+  if(sql.includes('FROM staff_users WHERE email='))return {rows:[{...fakeUser(['principal']),password_hash:old}],rowCount:1};
+  if(sql.startsWith('UPDATE staff_users SET password_hash')){upgraded=params[0];return {rows:[],rowCount:1};}
+  return {rows:[],rowCount:1};
+ }};
+ const r=await handleApi({method:'POST',path:'/api/login',body:JSON.stringify({email:'demo@example.org',password:'OldPassword2026'}),db});
+ assert.equal(r.statusCode,200);assert.match(upgraded,/^pbkdf2-sha256\$100000\$/);assert.equal(await verifyPassword('OldPassword2026',upgraded),true);
 });
 test('Same-origin writes are allowed and foreign origins are rejected',async()=>{
  const ok=await handleApi({method:'POST',path:'/api/login',headers:{origin:'https://hebron.example.workers.dev'},body:'{"email":"x@y.z","password":"nopenopenope"}',db:basicDb(null),env:{},selfOrigin:'https://hebron.example.workers.dev'});
