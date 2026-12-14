@@ -31,9 +31,11 @@ async function actor(db,headers){
     // Never trust a school override supplied by a school-bound user.
     return {...u,invalid_school:true};
   }
+  const sc=(await q(db,'SELECT id,name,logo_path,settings FROM schools WHERE id=$1',[u.school_id])).rows[0];
+  if(sc)u.school={id:sc.id,name:sc.name,logo_path:sc.logo_path,accent:sc.settings?.accent||null};
   return u;
 }
-function actorView(u){return {id:u.id,email:u.email,name:u.name,roles:u.roles,status:u.status,must_change_password:u.must_change_password,profile_complete:u.profile_complete,phone:u.phone,qualification:u.qualification,years_experience:u.years_experience,address:u.address,subjects:u.subjects,school_id:u.school_id,is_platform_admin:!!u.is_platform_admin};}
+function actorView(u){return {id:u.id,email:u.email,name:u.name,roles:u.roles,status:u.status,must_change_password:u.must_change_password,profile_complete:u.profile_complete,phone:u.phone,qualification:u.qualification,years_experience:u.years_experience,address:u.address,subjects:u.subjects,school_id:u.school_id,is_platform_admin:!!u.is_platform_admin,school:u.school||null};}
 async function audit(db,u,action,entity,entityId=null,details={}){return q(db,'INSERT INTO audit_events(school_id,actor_id,action,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[u.school_id,u.id,action,entity,entityId,JSON.stringify(details)])}
 async function requireClassTeacher(db,u,studentId){
   const r=await q(db,'SELECT s.id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.id=$1 AND s.school_id=$2 AND c.class_teacher_id=$3',[studentId,u.school_id,u.id]);
@@ -168,7 +170,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     if(user.invalid_school)return fail(403,'School selection is not permitted');
     if(method==='GET'&&path==='/schools'){
       if(!user.is_platform_admin)return fail(403,'Central administrator only');
-      const schools=await q(db,'SELECT id,name,timezone,logo_path FROM schools WHERE is_active=true ORDER BY name');
+      const schools=await q(db,"SELECT id,name,timezone,logo_path,settings->>'accent' AS accent FROM schools WHERE is_active=true ORDER BY name");
       return reply(200,{schools:schools.rows,selected_school_id:user.school_id});
     }
     if(method==='GET'&&path==='/me')return reply(200,{user:actorView(user)});
