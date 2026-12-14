@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <meta name="robots" content="noindex"/>
+  <link rel="icon" href="/icon-192.png"/>
+  <link rel="stylesheet" href="/styles.css"/>
+  <title>Hebron School · First-time setup</title>
+</head>
+<body>
+<main class="login-page">
+  <form class="login-card" id="f">
+    <div class="brand-icon">✦</div>
+    <h1>First-time setup</h1>
+    <p class="muted">Create the principal's account. This page works only once, before any staff account exists.</p>
+    <div id="msg"></div>
+    <div class="field"><label class="label" for="code">Setup code</label><input id="code" type="password" autocomplete="off" required placeholder="The SETUP_TOKEN you saved in Cloudflare"/></div>
+    <div class="field"><label class="label" for="name">Principal's name</label><input id="name" required/></div>
+    <div class="field"><label class="label" for="email">Principal's email</label><input id="email" type="email" autocomplete="username" required/></div>
+    <div class="field"><label class="label" for="pw">Password (at least 10 characters)</label><input id="pw" type="password" autocomplete="new-password" minlength="10" required/></div>
+    <div class="field"><label class="label" for="pw2">Repeat password</label><input id="pw2" type="password" autocomplete="new-password" minlength="10" required/></div>
+    <button class="btn primary full" id="go">Create principal account</button>
+    <p class="help login-help">Creates Hebron School, the 2026-27 year and classes LKG, UKG and Class 1–10.</p>
+  </form>
+</main>
+<script type="module">
+const $=id=>document.getElementById(id),msg=(t,k='')=>{$('msg').innerHTML='';const d=document.createElement('div');d.className='notice mb '+k;d.textContent=t;$('msg').append(d)};
+try{const s=await (await fetch('/api/setup')).json();
+  if(s.setup_needed===false){msg('Setup is already complete. Go to the staff portal to sign in.','warn');$('f').querySelectorAll('input,button').forEach(x=>x.disabled=true);}
+  else if(s.setup_enabled===false)msg('Setup is switched off. Add a SETUP_TOKEN secret in Cloudflare, then reload this page.','warn');
+  else if(s.error)msg(s.error,'error');
+}catch{msg('Could not reach the school server.','error')}
+$('f').addEventListener('submit',async e=>{e.preventDefault();
+  if($('pw').value!==$('pw2').value)return msg('The two passwords do not match.','error');
+  $('go').disabled=true;
+  try{const r=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({setup_token:$('code').value,name:$('name').value,email:$('email').value,password:$('pw').value})});
+    const d=await r.json();
+    if(r.ok){msg('Principal account created. You can now sign in. Remove the SETUP_TOKEN secret from Cloudflare.');$('f').querySelectorAll('input').forEach(x=>{x.value='';x.disabled=true});const a=document.createElement('a');a.href='/';a.className='btn primary full';a.textContent='Go to sign in';$('go').replaceWith(a);}
+    else{msg(d.error||'Setup failed','error');$('go').disabled=false;}
+  }catch{msg('Could not reach the school server.','error');$('go').disabled=false;}
+});
+</script>
+</body>
+</html>

@@ -1,9 +1,9 @@
 {
   "name": "hebron-school-neon-ready",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Hebron School staff and student records, Neon's Postgres database and Netlify server functions",
+  "description": "Hebron School staff and student records: Cloudflare Workers + Neon Postgres",
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/serve.mjs",
@@ -11,13 +11,18 @@
     "test": "node --test tests/*.test.mjs",
     "check": "npm run build && npm test",
     "db:migrate": "node --env-file=.env.local scripts/migrate.mjs",
-    "db:bootstrap": "node --env-file=.env.local scripts/bootstrap.mjs"
+    "db:bootstrap": "node --env-file=.env.local scripts/bootstrap.mjs",
+    "cf:dev": "npm run build && wrangler dev",
+    "cf:deploy": "wrangler deploy"
   },
   "dependencies": {
-    "pg": "^8.13.3",
-    "@neon/config": "^1.13.0"
+    "@neondatabase/serverless": "^1.0.2",
+    "pg": "^8.13.3"
   },
   "engines": {
     "node": ">=20.19.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.50.0"
   }
 }

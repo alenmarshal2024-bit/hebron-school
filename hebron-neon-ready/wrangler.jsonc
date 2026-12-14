@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hebron-school",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-11-01",
+  "build": { "command": "node scripts/build.mjs" },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api", "/api/*"]
+  },
+  "observability": { "enabled": true },
+  // Secrets are NOT stored here. Set them in the Cloudflare dashboard
+  // (Worker > Settings > Variables and Secrets) or with `npx wrangler secret put DATABASE_URL`.
+  //   DATABASE_URL  (required) Neon pooled connection string
+  //   CORS_ORIGIN   (optional) only needed if the UI is served from a different domain
+  "vars": {}
+}

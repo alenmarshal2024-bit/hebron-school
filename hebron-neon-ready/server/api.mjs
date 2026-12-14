@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { hashPassword,verifyPassword,randomPassword,randomToken,tokenHash,emailKey,readCookie,cookieForSession,clearCookie,ROLES,authorized } from './security.mjs';
 import { previewRows,validateStudent } from './csv.mjs';
 import { toPaise } from './finance.mjs';
@@ -8,12 +7,12 @@ const fail=(status,msg)=>reply(status,{error:msg});
 const validUUID=s=>/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(s||''));
 const q=(db,sql,params=[])=>db.query(sql,params);
 function cleanJson(body){if(body?.length>2_000_000)throw Error('Request body too large');return body?JSON.parse(body):{};}
-function allowOrigin(headers){const origin=headers.origin||headers.Origin;return !origin|| origin===process.env.CORS_ORIGIN||origin==='http://localhost:4173';}
+function allowOrigin(headers,env,selfOrigin){const origin=headers.origin||headers.Origin;return !origin||origin===selfOrigin||(!!env.CORS_ORIGIN&&origin===env.CORS_ORIGIN)||origin==='http://localhost:4173';}
 async function actor(db,headers){
   const token=readCookie(headers.cookie||headers.Cookie);if(!token)return null;
   const r=await q(db,`SELECT u.id,u.school_id,u.email,u.name,u.roles,u.status,u.must_change_password,u.profile_complete,u.phone,u.qualification,u.years_experience,u.address,u.subjects
       FROM sessions ss JOIN staff_users u ON u.id=ss.staff_id
-      WHERE ss.token_hash=$1 AND ss.revoked_at IS NULL AND ss.expires_at>now() AND u.status <> 'disabled'`,[tokenHash(token)]);
+      WHERE ss.token_hash=$1 AND ss.revoked_at IS NULL AND ss.expires_at>now() AND u.status <> 'disabled'`,[await tokenHash(token)]);
   return r.rows[0]||null;
 }
 function actorView(u){return {id:u.id,email:u.email,name:u.name,roles:u.roles,status:u.status,must_change_password:u.must_change_password,profile_complete:u.profile_complete,phone:u.phone,qualification:u.qualification,years_experience:u.years_experience,address:u.address,subjects:u.subjects};}
@@ -35,14 +34,44 @@ async function readStudents(db,u){
   // Teachers and store staff should not receive guardian phone numbers unless explicitly authorized.
   return r.rows.map(s=>u.roles.includes('principal')||u.roles.includes('office')||u.roles.includes('accountant')?s:{...s,guardian_phone:null});
 }
-export async function handleApi({method,path,headers={},body='',db}){
+export async function handleApi({method,path,headers={},body='',db,env=globalThis.process?.env??{},selfOrigin=null}){
   try {
     method=method.toUpperCase();path=path.replace(/^\/\.netlify\/functions\/api(?=\/|$)/,'/api').replace(/^\/api\/?/,'/').replace(/\/$/,'')||'/';
     const write=!['GET','HEAD','OPTIONS'].includes(method);
-    if(write&&!allowOrigin(headers))return fail(403,'Invalid request origin');
+    if(write&&!allowOrigin(headers,env,selfOrigin))return fail(403,'Invalid request origin');
     const input=write?cleanJson(body):{};
     if(method==='GET'&&path==='/health'){
       const r=await q(db,'SELECT CURRENT_TIMESTAMP AS checked_at');return reply(200,{ok:true,postgres:true,checked_at:r.rows[0].checked_at});
+    }
+    if(method==='GET'&&path==='/setup'){
+      const n=(await q(db,'SELECT COUNT(*)::int AS n FROM staff_users')).rows[0].n;
+      return reply(200,{setup_needed:n===0,setup_enabled:String(env.SETUP_TOKEN||'').length>=16});
+    }
+    if(method==='POST'&&path==='/setup'){
+      // One-time creation of the first principal from the browser. Requires the SETUP_TOKEN secret
+      // set in Cloudflare and only works while no staff account exists yet.
+      const secret=String(env.SETUP_TOKEN||'');const given=String(input.setup_token||'');
+      if(secret.length<16)return fail(403,'Setup is switched off. Add a SETUP_TOKEN secret in Cloudflare first.');
+      if(await tokenHash(given)!==await tokenHash(secret))return fail(403,'Setup code is incorrect');
+      const email=emailKey(input.email),name=String(input.name||'').trim();
+      if(!/^\S+@\S+\.\S+$/.test(email)||name.length<2||name.length>140)return fail(422,'Enter a valid name and email');
+      const hash=await hashPassword(String(input.password||''));
+      const conn=await db.connect();
+      try{
+        await conn.query('BEGIN');
+        await conn.query('LOCK TABLE staff_users IN EXCLUSIVE MODE');
+        if((await conn.query('SELECT 1 FROM staff_users LIMIT 1')).rowCount){await conn.query('ROLLBACK');return fail(409,'Setup has already been completed');}
+        let school=(await conn.query('SELECT id FROM schools WHERE name=$1 LIMIT 1',['Hebron School'])).rows[0];
+        if(!school)school=(await conn.query('INSERT INTO schools(name) VALUES($1) RETURNING id',['Hebron School'])).rows[0];
+        let year=(await conn.query('SELECT id FROM academic_years WHERE school_id=$1 AND label=$2',[school.id,'2026-27'])).rows[0];
+        if(!year)year=(await conn.query('INSERT INTO academic_years(school_id,label,active) VALUES($1,$2,true) RETURNING id',[school.id,'2026-27'])).rows[0];
+        for(const c of ['LKG','UKG',...Array.from({length:10},(_,i)=>'Class '+(i+1))])
+          await conn.query('INSERT INTO classes(school_id,academic_year_id,name) VALUES($1,$2,$3) ON CONFLICT (school_id,academic_year_id,name) DO NOTHING',[school.id,year.id,c]);
+        await conn.query(`INSERT INTO staff_users(school_id,email,name,password_hash,roles,status,must_change_password,profile_complete)
+          VALUES($1,$2,$3,$4,ARRAY['principal']::text[],'active',false,true)`,[school.id,email,name,hash]);
+        await conn.query('COMMIT');
+      }catch(err){await conn.query('ROLLBACK').catch(()=>{});throw err}finally{conn.release()}
+      return reply(201,{ok:true});
     }
     if(method==='POST'&&path==='/login'){
       const email=emailKey(input.email);const password=String(input.password||'');
@@ -51,7 +80,7 @@ export async function handleApi({method,path,headers={},body='',db}){
       const u=res.rows[0];
       if(!u||!await verifyPassword(password,u.password_hash))return fail(401,'Incorrect email or password');
       const token=randomToken();
-      await q(db,"INSERT INTO sessions(staff_id,token_hash,expires_at) VALUES($1,$2,now()+interval '7 days')",[u.id,tokenHash(token)]);
+      await q(db,"INSERT INTO sessions(staff_id,token_hash,expires_at) VALUES($1,$2,now()+interval '7 days')",[u.id,await tokenHash(token)]);
       return reply(200,{user:actorView(u)}, {'Set-Cookie':cookieForSession(token)});
     }
     const user=await actor(db,headers);
@@ -59,14 +88,14 @@ export async function handleApi({method,path,headers={},body='',db}){
     if(method==='GET'&&path==='/me')return reply(200,{user:actorView(user)});
     if(method==='POST'&&path==='/logout'){
       const token=readCookie(headers.cookie||headers.Cookie);
-      if(token)await q(db,'UPDATE sessions SET revoked_at=now() WHERE token_hash=$1',[tokenHash(token)]);
+      if(token)await q(db,'UPDATE sessions SET revoked_at=now() WHERE token_hash=$1',[await tokenHash(token)]);
       return reply(200,{ok:true},{'Set-Cookie':clearCookie()});
     }
     if(method==='POST'&&path==='/change-password'){
       if(!await verifyPassword(input.current_password,(await q(db,'SELECT password_hash FROM staff_users WHERE id=$1',[user.id])).rows[0].password_hash))return fail(403,'Current password incorrect');
       const hash=await hashPassword(String(input.new_password||''));
       await q(db,'UPDATE staff_users SET password_hash=$1,must_change_password=false,status=$3,updated_at=now() WHERE id=$2',[hash,user.id,'active']);
-      await q(db,'UPDATE sessions SET revoked_at=now() WHERE staff_id=$1 AND token_hash<>$2',[user.id,tokenHash(readCookie(headers.cookie||headers.Cookie))]);
+      await q(db,'UPDATE sessions SET revoked_at=now() WHERE staff_id=$1 AND token_hash<>$2',[user.id,await tokenHash(readCookie(headers.cookie||headers.Cookie))]);
       await audit(db,user,'password_changed','staff',user.id);
       return reply(200,{ok:true});
     }
@@ -251,7 +280,7 @@ export async function handleApi({method,path,headers={},body='',db}){
     }
     if(method==='GET'&&path==='/services'){
       if(!user.roles.includes('principal'))return fail(403,'Only principal may view integrations');
-      return reply(200,{postgres:true,auth_provisioned:!!process.env.NEON_AUTH_BASE_URL,ai_gateway_configured:!!process.env.NEON_AI_GATEWAY_BASE_URL,storage_configured:!!process.env.AWS_ENDPOINT_URL_S3,realtime_configured:!!process.env.NEON_REALTIME_SECRET,whatsapp:'not_configured',note:'Presence of environment variables does not prove service integration or connectivity'});
+      return reply(200,{postgres:true,auth_provisioned:!!env.NEON_AUTH_BASE_URL,ai_gateway_configured:!!env.NEON_AI_GATEWAY_BASE_URL,storage_configured:!!env.AWS_ENDPOINT_URL_S3,realtime_configured:!!env.NEON_REALTIME_SECRET,whatsapp:'not_configured',note:'Presence of environment variables does not prove service integration or connectivity'});
     }
     return fail(404,'Unknown API endpoint');
   } catch(e) {

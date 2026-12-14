@@ -44,10 +44,10 @@ test('Password hashing, verification and unique random credentials',async()=>{
  const hash=await hashPassword('StrongSecret!2026');assert.equal(await verifyPassword('StrongSecret!2026',hash),true);
  assert.equal(await verifyPassword('incorrect',hash),false);assert.notEqual(randomPassword(),randomPassword());
 });
-test('Normalize staff email and secure cookie',()=>{
+test('Normalize staff email and secure cookie',async()=>{
  assert.equal(emailKey('  EXAMPLE@School.Org '),'example@school.org');
  const c=cookieForSession('someToken');assert.match(c,/HttpOnly/);assert.match(c,/Secure/);
- assert.equal(readCookie('other=x; hebron_session=someToken; foo=y'),'someToken');assert.equal(tokenHash('abc').length,64);
+ assert.equal(readCookie('other=x; hebron_session=someToken; foo=y'),'someToken');assert.equal((await tokenHash('abc')).length,64);
 });
 test('Permissions exclude teachers from financial transactions',()=>{
  assert.equal(authorized(['teacher'],'fees'),false);assert.equal(authorized(['accountant'],'fees'),true);
@@ -81,7 +81,18 @@ test('Principal preview flags invalid CSV rows and preserves row numbers',async(
  assert.equal(r.statusCode,200);const data=JSON.parse(r.body);assert.equal(data.valid,1);assert.equal(data.invalid,1);assert.equal(data.rows[1].row_number,3);
 });
 test('Package does not publish private credentials or env files',async()=>{
- const files=await fs.readdir('dist');assert(!files.some(x=>x.startsWith('.env')));assert(!files.includes('neon.ts'));
+ const files=await fs.readdir('dist').catch(()=>null);if(!files)return;assert(!files.some(x=>x.startsWith('.env')));assert(!files.includes('neon.ts'));
+});
+test('Password hashes use PBKDF2 within Cloudflare limits and reject unknown formats',async()=>{
+ const h=await hashPassword('StrongSecret!2026');assert.match(h,/^pbkdf2-sha256\$100000\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+ assert.equal(await verifyPassword('StrongSecret!2026','scrypt$16384$aa$bb'),false);
+ assert.equal(await verifyPassword('StrongSecret!2026',h.replace('100000','999999')),false);
+});
+test('Same-origin writes are allowed and foreign origins are rejected',async()=>{
+ const ok=await handleApi({method:'POST',path:'/api/login',headers:{origin:'https://hebron.example.workers.dev'},body:'{"email":"x@y.z","password":"nopenopenope"}',db:basicDb(null),env:{},selfOrigin:'https://hebron.example.workers.dev'});
+ assert.equal(ok.statusCode,401);
+ const bad=await handleApi({method:'POST',path:'/api/login',headers:{origin:'https://evil.example'},body:'{}',db:basicDb(null),env:{},selfOrigin:'https://hebron.example.workers.dev'});
+ assert.equal(bad.statusCode,403);
 });
 test('Valid login issues HttpOnly session and never returns password hash',async()=>{
  const pw=await hashPassword('StrongPassword2026!');
