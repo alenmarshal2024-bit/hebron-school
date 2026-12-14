@@ -16,5 +16,6 @@
   // (Worker > Settings > Variables and Secrets) or with `npx wrangler secret put DATABASE_URL`.
   //   DATABASE_URL  (required) Neon pooled connection string
   //   CORS_ORIGIN   (optional) only needed if the UI is served from a different domain
-  "vars": {}
+  // Keep variables added in the Cloudflare dashboard when new code is deployed.
+  "keep_vars": true
 }
