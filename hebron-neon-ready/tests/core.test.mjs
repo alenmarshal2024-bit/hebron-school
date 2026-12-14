@@ -211,3 +211,9 @@ test('Attendance: future dates and unknown statuses are rejected',async()=>{
  const bad=await handleApi({method:'POST',path:'/api/attendance',headers,body:JSON.stringify({class_id:cls,entries:[{student_id:sid,status:'holiday'}]}),db});
  assert.equal(bad.statusCode,422);
 });
+test('WhatsApp numbers are normalised for Indian parents and junk is rejected',async()=>{
+ const {waNumber,composeAbsence}=await import('../server/api.mjs');
+ assert.equal(waNumber('+91 98765-43210'),'919876543210');assert.equal(waNumber('9876543210'),'919876543210');assert.equal(waNumber('09876543210'),'919876543210');
+ assert.equal(waNumber('12345'),null);assert.equal(waNumber(''),null);
+ assert.match(composeAbsence({guardian:'Mrs Rao',student:'Asha',className:'Class 3',date:'2026-12-15',school:'Hebron School'}),/Asha \(Class 3\) was marked absent today, Tuesday, 15 December/);
+});

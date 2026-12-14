@@ -67,6 +67,36 @@ async function longAbsentees(db,schoolId,days=3){
     ORDER BY c.name,s.name`,[schoolId,days,today()]);
   return r.rows;
 }
+// ---------- Parent messages (tap-to-send WhatsApp; the queue is ready for automatic sending later) ----------
+const OBS_LABEL={homework:'Homework',uniform:'Uniform',books:'Books',late:'Arrival time',punctuality:'Punctuality',cleanliness:'Cleanliness & hygiene',outcome:'Overall'};
+const OUTCOME_LABEL={good:'Good 👍',needs_improvement:'Needs improvement',missing:'Missing',incomplete:'Incomplete',late:'Late'};
+export function waNumber(phone){let d=String(phone||'').replace(/\D/g,'');if(d.length===10)d='91'+d;if(d.length===11&&d.startsWith('0'))d='91'+d.slice(1);return d.length>=11&&d.length<=15?d:null;}
+const niceDate=d=>new Date(String(d).slice(0,10)+'T00:00:00Z').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'});
+export function composeDaily({guardian,student,className,date,lines,comments,teacher,school}){
+  return `Dear ${guardian||'Parent'},\n\nA quick update about ${student} (${className}) for ${niceDate(date)}:\n${lines.map(l=>'• '+l).join('\n')}${comments.length?'\n\nTeacher\'s note: '+comments.join(' '):''}\n\nThank you,\n${teacher}\n${school}`;
+}
+export function composeAbsence({guardian,student,className,date,school}){
+  return `Dear ${guardian||'Parent'},\n\n${student} (${className}) was marked absent today, ${niceDate(date)}. If this is unexpected, please contact the school.\n\nThank you,\n${school}`;
+}
+export function composeAnnouncement({title,body,eventDate,school}){
+  return `Dear Parent,\n\n📢 ${title}${eventDate?'\n📅 '+niceDate(eventDate):''}\n\n${body}\n\nThank you,\n${school}`;
+}
+async function messageScope(db,u){
+  if(u.roles.includes('principal')||u.roles.includes('office'))return {all:true,classIds:[]};
+  if(!u.roles.includes('teacher'))return null;
+  const r=await q(db,`SELECT c.id FROM classes c WHERE c.school_id=$1 AND (c.class_teacher_id=$2 OR EXISTS(SELECT 1 FROM staff_class_assignments a WHERE a.class_id=c.id AND a.staff_id=$2))`,[u.school_id,u.id]);
+  return {all:false,classIds:r.rows.map(x=>x.id)};
+}
+async function upsertDraft(db,m){
+  const existing=(await q(db,'SELECT id,status FROM parent_message_queue WHERE dedupe_key=$1',[m.dedupe_key])).rows[0];
+  if(existing){
+    if(existing.status!=='draft')return 'kept';
+    await q(db,'UPDATE parent_message_queue SET rendered_message=$1,recipient_snapshot=$2,guardian_name=$3 WHERE id=$4',[m.text,m.phone,m.guardian,existing.id]);return 'updated';
+  }
+  await q(db,`INSERT INTO parent_message_queue(student_id,message_type,rendered_message,status,recipient_snapshot,queued_by,school_id,class_id,on_date,guardian_name,dedupe_key,announcement_id)
+    VALUES($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10,$11)`,[m.student_id,m.type,m.text,m.phone,m.queued_by,m.school_id,m.class_id,m.date,m.guardian,m.dedupe_key,m.announcement_id||null]);
+  return 'created';
+}
 async function readStudents(db,u){
   const principal=u.roles.includes('principal');const teacher=u.roles.includes('teacher');
   const query=teacher&&!principal&&!authorized(u.roles,'fees')&&!u.roles.includes('store')&&!u.roles.includes('office')?
@@ -168,7 +198,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     if(user.roles.includes('teacher')&&!user.profile_complete)return fail(428,'Complete your teacher profile');
     if(method==='GET'&&path==='/classes'){
       const classes=await q(db,`SELECT c.id,c.name,c.class_teacher_id,u.name AS class_teacher FROM classes c LEFT JOIN staff_users u ON u.id=c.class_teacher_id
-        WHERE c.school_id=$1 AND ($2::boolean OR c.class_teacher_id=$3 OR EXISTS(SELECT 1 FROM staff_class_assignments a WHERE a.staff_id=$3 AND a.class_id=c.id)) ORDER BY c.name`,[user.school_id,user.roles.some(r=>['principal','accountant','office','store'].includes(r)),user.id]);
+        WHERE c.school_id=$1 AND ($2::boolean OR c.class_teacher_id=$3 OR EXISTS(SELECT 1 FROM staff_class_assignments a WHERE a.staff_id=$3 AND a.class_id=c.id)) ORDER BY COALESCE(substring(c.name from '[0-9]+')::int,-1),c.name`,[user.school_id,user.roles.some(r=>['principal','accountant','office','store'].includes(r)),user.id]);
       return reply(200,{classes:classes.rows});
     }
     if(method==='GET'&&path==='/students'){
@@ -346,6 +376,82 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
         WHERE s.school_id=$1 AND e.on_date=$2 AND e.status='absent' ORDER BY c.name,s.name`,[user.school_id,date]);
       return reply(200,{date,absent:r.rows,long_absent:await longAbsentees(db,user.school_id)});
     }
+    if(method==='GET'&&path==='/messages'){
+      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are for teachers, office and principal');
+      const params=new URLSearchParams(query||'');const status=['draft','sent','skipped'].includes(params.get('status'))?params.get('status'):'draft';
+      const r=await q(db,`SELECT m.id,m.message_type,m.rendered_message,m.status,m.recipient_snapshot AS phone,m.guardian_name,m.on_date::text AS on_date,m.created_at,m.sent_at,
+          s.name AS student_name,c.name AS class_name,su.name AS sent_by_name
+        FROM parent_message_queue m JOIN students s ON s.id=m.student_id LEFT JOIN classes c ON c.id=m.class_id LEFT JOIN staff_users su ON su.id=m.sent_by
+        WHERE m.school_id=$1 AND m.status=$2 AND ($3::boolean OR m.class_id = ANY($4::uuid[]))
+        ORDER BY ${status==='draft'?'m.message_type,c.name,s.name':'COALESCE(m.sent_at,m.created_at) DESC'} LIMIT 300`,[user.school_id,status,scope.all,scope.classIds]);
+      return reply(200,{messages:r.rows.map(m=>({...m,wa:waNumber(m.phone)}))});
+    }
+    if(method==='POST'&&path==='/messages/prepare'){
+      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are for teachers, office and principal');
+      const kind=input.kind,date=String(input.date||today());
+      if(!['daily','absence'].includes(kind))return fail(422,'Unknown message kind');
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date>today())return fail(422,'Invalid date');
+      const school=(await q(db,'SELECT name FROM schools WHERE id=$1',[user.school_id])).rows[0]?.name||'School';
+      const counts={created:0,updated:0,kept:0,no_phone:0};
+      if(kind==='absence'){
+        const r=await q(db,`SELECT s.id,s.name,s.guardian_name,s.guardian_phone,s.class_id,c.name AS class_name
+          FROM attendance_entries e JOIN students s ON s.id=e.student_id JOIN classes c ON c.id=s.class_id
+          WHERE s.school_id=$1 AND e.on_date=$2 AND e.status='absent' AND ($3::boolean OR s.class_id = ANY($4::uuid[]))`,[user.school_id,date,scope.all,scope.classIds]);
+        for(const st of r.rows){
+          if(!waNumber(st.guardian_phone)){counts.no_phone++;continue}
+          counts[await upsertDraft(db,{type:'absence',text:composeAbsence({guardian:st.guardian_name,student:st.name,className:st.class_name,date,school}),phone:st.guardian_phone,guardian:st.guardian_name,student_id:st.id,class_id:st.class_id,school_id:user.school_id,date,queued_by:user.id,dedupe_key:`absence:${st.id}:${date}`})]++;
+        }
+      } else {
+        const r=await q(db,`SELECT s.id,s.name,s.guardian_name,s.guardian_phone,s.class_id,c.name AS class_name,
+            o.kind,o.outcome,o.comments,o.created_at,u.name AS teacher, NULL::text AS att
+          FROM student_observations o JOIN students s ON s.id=o.student_id JOIN classes c ON c.id=s.class_id JOIN staff_users u ON u.id=o.created_by
+          WHERE s.school_id=$1 AND o.on_date=$2 AND ($3::boolean OR s.class_id = ANY($4::uuid[]))
+          UNION ALL
+          SELECT s.id,s.name,s.guardian_name,s.guardian_phone,s.class_id,c.name,'attendance',e.status,NULL,e.updated_at,u.name,e.status
+          FROM attendance_entries e JOIN students s ON s.id=e.student_id JOIN classes c ON c.id=s.class_id LEFT JOIN staff_users u ON u.id=e.marked_by
+          WHERE s.school_id=$1 AND e.on_date=$2 AND e.status IN ('late','half') AND ($3::boolean OR s.class_id = ANY($4::uuid[]))
+          ORDER BY 1,10`,[user.school_id,date,scope.all,scope.classIds]);
+        const by=new Map();
+        for(const x of r.rows){const g=by.get(x.id)||{st:x,latest:{},comments:[],teacher:x.teacher};
+          if(x.kind==='attendance'){g.latest.attendance=x.att==='late'?'Arrival: Came late today':'Attendance: Half day today';}
+          else if(x.outcome!=='not_observed'){g.latest[x.kind]=`${OBS_LABEL[x.kind]||x.kind}: ${OUTCOME_LABEL[x.outcome]||x.outcome}`;if(x.comments)g.comments.push(String(x.comments).trim());}
+          if(x.kind!=='attendance'&&x.teacher)g.teacher=x.teacher;by.set(x.id,g);}
+        for(const g of by.values()){
+          const lines=Object.values(g.latest);if(!lines.length)continue;
+          if(!waNumber(g.st.guardian_phone)){counts.no_phone++;continue}
+          counts[await upsertDraft(db,{type:'daily_update',text:composeDaily({guardian:g.st.guardian_name,student:g.st.name,className:g.st.class_name,date,lines,comments:[...new Set(g.comments)],teacher:g.teacher||'Class teacher',school}),phone:g.st.guardian_phone,guardian:g.st.guardian_name,student_id:g.st.id,class_id:g.st.class_id,school_id:user.school_id,date,queued_by:user.id,dedupe_key:`daily:${g.st.id}:${date}`})]++;
+        }
+      }
+      return reply(200,counts);
+    }
+    if(method==='POST'&&path==='/announcements'){
+      if(!user.roles.includes('principal')&&!user.roles.includes('office'))return fail(403,'Only principal or office can send announcements');
+      const title=String(input.title||'').trim(),text=String(input.body||'').trim(),eventDate=input.event_date?String(input.event_date):null;
+      const classIds=Array.isArray(input.class_ids)?input.class_ids:[];
+      if(title.length<3||title.length>120||text.length<3||text.length>1500)return fail(422,'Add a title (3–120 characters) and a message (3–1500 characters)');
+      if(eventDate&&!/^\d{4}-\d{2}-\d{2}$/.test(eventDate))return fail(422,'Invalid event date');
+      if(classIds.length>50||!classIds.every(validUUID))return fail(422,'Invalid class selection');
+      const school=(await q(db,'SELECT name FROM schools WHERE id=$1',[user.school_id])).rows[0]?.name||'School';
+      const a=(await q(db,'INSERT INTO announcements(school_id,title,body,event_date,class_ids,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[user.school_id,title,text,eventDate,classIds,user.id])).rows[0];
+      const msg=composeAnnouncement({title,body:text,eventDate,school});
+      const r=await q(db,`SELECT DISTINCT ON (regexp_replace(s.guardian_phone,'\\D','','g')) s.id,s.guardian_name,s.guardian_phone,s.class_id
+        FROM students s WHERE s.school_id=$1 AND s.status='active' AND s.guardian_phone IS NOT NULL AND s.guardian_phone<>''
+          AND (cardinality($2::uuid[])=0 OR s.class_id = ANY($2::uuid[]))
+        ORDER BY regexp_replace(s.guardian_phone,'\\D','','g'),s.name`,[user.school_id,classIds]);
+      const counts={created:0,updated:0,kept:0,no_phone:0};
+      for(const st of r.rows){const wa=waNumber(st.guardian_phone);if(!wa){counts.no_phone++;continue}
+        counts[await upsertDraft(db,{type:'announcement',text:msg,phone:st.guardian_phone,guardian:st.guardian_name,student_id:st.id,class_id:st.class_id,school_id:user.school_id,date:eventDate||today(),queued_by:user.id,dedupe_key:`ann:${a.id}:${wa}`,announcement_id:a.id})]++;}
+      await audit(db,user,'announcement_created','announcement',a.id,{recipients:counts.created});
+      return reply(201,{...counts,group_text:msg});
+    }
+    if(method==='POST'&&/^\/messages\/[0-9a-f-]+\/status$/.test(path)){
+      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are for teachers, office and principal');
+      const id=path.split('/')[2];const status=input.status;if(!validUUID(id)||!['sent','skipped','draft'].includes(status))return fail(422,'Invalid message update');
+      const r=await q(db,`UPDATE parent_message_queue SET status=$1,sent_at=CASE WHEN $1='sent' THEN now() ELSE NULL END,sent_by=CASE WHEN $1='sent' THEN $2::uuid ELSE NULL END
+        WHERE id=$3 AND school_id=$4 AND ($5::boolean OR class_id = ANY($6::uuid[])) RETURNING id`,[status,user.id,id,user.school_id,scope.all,scope.classIds]);
+      if(!r.rowCount)return fail(404,'Message not found');
+      return reply(200,{ok:true});
+    }
     if(method==='GET'&&path==='/dashboard'){
       if(!user.roles.includes('principal'))return reply(200,{attendance_by_class:[],escalations:[]});
       const a=await q(db,`SELECT c.id,c.name,COUNT(s.id)::int AS total,COUNT(e.id)::int AS marked,
@@ -353,7 +459,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
         COUNT(e.id) FILTER (WHERE e.status='absent')::int AS absent
         FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.school_id=$1 AND s.status='active'
         LEFT JOIN attendance_entries e ON e.student_id=s.id AND e.on_date=$2
-        WHERE c.school_id=$1 GROUP BY c.id,c.name ORDER BY c.name`,[user.school_id,today()]);
+        WHERE c.school_id=$1 GROUP BY c.id,c.name ORDER BY COALESCE(substring(c.name from '[0-9]+')::int,-1),c.name`,[user.school_id,today()]);
       const b=await q(db,`SELECT e.id,e.title,e.urgency,e.status,e.created_at,s.name AS student_name
           FROM teacher_escalations e JOIN students s ON s.id=e.student_id WHERE s.school_id=$1 AND e.status<>'resolved' ORDER BY e.created_at DESC LIMIT 10`,[user.school_id]);
       return reply(200,{attendance_by_class:a.rows,absent_today:a.rows.reduce((n,r)=>n+Number(r.absent),0),escalations:b.rows,long_absent:await longAbsentees(db,user.school_id)});
