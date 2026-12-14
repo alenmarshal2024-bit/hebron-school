@@ -10,3 +10,10 @@
 .school-switch-label select{max-width:230px;padding:10px;border:1px solid #c9d5ea;border-radius:12px;background:white;color:#162c55;font:inherit}
 .school-logo{height:52px;width:52px;object-fit:contain;border-radius:50%;background:white}
 @media(max-width:600px){.topbar{flex-wrap:wrap;gap:10px}.school-switch-label{order:3;width:100%}.school-switch-label select{max-width:100%;width:100%}}
+/* Attendance register */
+.att-controls{align-items:flex-end}.att-controls .field{margin:0;min-width:180px}.att-summary{margin-bottom:14px}
+.att-row{gap:12px}.att-buttons{display:flex;gap:6px;flex:none}.att-btn{width:42px;height:42px;border-radius:12px;border:1px solid var(--line);background:#fff;font-weight:800;color:#64748b}
+.att-btn.on.att-present{background:#16a34a;border-color:#16a34a;color:#fff}.att-btn.on.att-absent{background:#dc2626;border-color:#dc2626;color:#fff}
+.att-btn.on.att-late{background:#f59e0b;border-color:#f59e0b;color:#fff}.att-btn.on.att-half{background:#7c3aed;border-color:#7c3aed;color:#fff}
+.att-row.att-absent .name{color:#b91c1c}
+@media(max-width:700px){.att-btn{width:38px;height:38px}.att-row{flex-wrap:wrap}.att-controls .field{flex:1;min-width:140px}}

@@ -187,3 +187,27 @@ test('Central school directory is inaccessible to regular school staff',async()=
  const result=await handleApi({method:'GET',path:'/api/schools',headers,db});
  assert.equal(result.statusCode,403);
 });
+test('Attendance: teachers cannot open a class they are not assigned to',async()=>{
+ const cls='33333333-3333-4333-8333-333333333333';
+ const db={query:async(sql)=>{
+  if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(['teacher'])],rowCount:1};
+  if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};
+  if(sql.includes('FROM classes c WHERE c.id=$1'))return {rows:[{id:cls,name:'Class 3',class_teacher_id:'99999999-9999-4999-8999-999999999999'}],rowCount:1};
+  if(sql.includes('FROM staff_class_assignments'))return {rows:[],rowCount:0};
+  return {rows:[],rowCount:0};
+ }};
+ const r=await handleApi({method:'GET',path:'/api/attendance',query:'class_id='+cls,headers,db});assert.equal(r.statusCode,403);
+});
+test('Attendance: future dates and unknown statuses are rejected',async()=>{
+ const cls='33333333-3333-4333-8333-333333333333',sid='66666666-6666-4666-8666-666666666666';
+ const db={query:async(sql)=>{
+  if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(['principal'])],rowCount:1};
+  if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};
+  if(sql.includes('FROM classes c WHERE c.id=$1'))return {rows:[{id:cls,name:'Class 3'}],rowCount:1};
+  return {rows:[],rowCount:0};
+ }};
+ const future=await handleApi({method:'POST',path:'/api/attendance',headers,body:JSON.stringify({class_id:cls,date:'2099-01-01',entries:[{student_id:sid,status:'present'}]}),db});
+ assert.equal(future.statusCode,422);
+ const bad=await handleApi({method:'POST',path:'/api/attendance',headers,body:JSON.stringify({class_id:cls,entries:[{student_id:sid,status:'holiday'}]}),db});
+ assert.equal(bad.statusCode,422);
+});

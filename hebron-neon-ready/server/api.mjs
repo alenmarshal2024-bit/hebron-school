@@ -39,6 +39,34 @@ async function requireClassTeacher(db,u,studentId){
   const r=await q(db,'SELECT s.id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.id=$1 AND s.school_id=$2 AND c.class_teacher_id=$3',[studentId,u.school_id,u.id]);
   return r.rowCount>0;
 }
+async function canMarkClass(db,u,classId){
+  if(!validUUID(classId))return null;
+  const c=(await q(db,`SELECT c.id,c.name,c.class_teacher_id FROM classes c WHERE c.id=$1 AND c.school_id=$2`,[classId,u.school_id])).rows[0];
+  if(!c)return null;
+  if(u.roles.includes('principal')||u.roles.includes('office'))return c;
+  if(!u.roles.includes('teacher'))return null;
+  if(c.class_teacher_id===u.id)return c;
+  const a=await q(db,'SELECT 1 FROM staff_class_assignments WHERE staff_id=$1 AND class_id=$2',[u.id,classId]);
+  return a.rowCount?c:null;
+}
+// Students absent on each of the last N days on which their class's attendance was taken.
+// Days with no attendance taken (holidays, weekends) are skipped automatically.
+async function longAbsentees(db,schoolId,days=3){
+  const r=await q(db,`WITH class_days AS (
+      SELECT s.class_id,e.on_date,dense_rank() OVER (PARTITION BY s.class_id ORDER BY e.on_date DESC) AS rk
+      FROM attendance_entries e JOIN students s ON s.id=e.student_id
+      WHERE s.school_id=$1 AND e.on_date<=$3 GROUP BY s.class_id,e.on_date)
+    SELECT s.id,s.name,s.admission_number,c.name AS class_name,s.guardian_name,s.guardian_phone,
+      MIN(cd.on_date)::text AS since
+    FROM students s JOIN classes c ON c.id=s.class_id
+    JOIN class_days cd ON cd.class_id=s.class_id AND cd.rk<=$2
+    LEFT JOIN attendance_entries e ON e.student_id=s.id AND e.on_date=cd.on_date
+    WHERE s.school_id=$1 AND s.status='active'
+    GROUP BY s.id,s.name,s.admission_number,c.name,s.guardian_name,s.guardian_phone
+    HAVING COUNT(*)=$2 AND COUNT(*) FILTER (WHERE e.status='absent')=$2
+    ORDER BY c.name,s.name`,[schoolId,days,today()]);
+  return r.rows;
+}
 async function readStudents(db,u){
   const principal=u.roles.includes('principal');const teacher=u.roles.includes('teacher');
   const query=teacher&&!principal&&!authorized(u.roles,'fees')&&!u.roles.includes('store')&&!u.roles.includes('office')?
@@ -52,9 +80,9 @@ async function readStudents(db,u){
   // Teachers and store staff should not receive guardian phone numbers unless explicitly authorized.
   return r.rows.map(s=>u.roles.includes('principal')||u.roles.includes('office')||u.roles.includes('accountant')?s:{...s,guardian_phone:null});
 }
-export async function handleApi({method,path,headers={},body='',db,env=globalThis.process?.env??{},selfOrigin=null}){
+export async function handleApi({method,path,query='',headers={},body='',db,env=globalThis.process?.env??{},selfOrigin=null}){
   try {
-    method=method.toUpperCase();path=path.replace(/^\/\.netlify\/functions\/api(?=\/|$)/,'/api').replace(/^\/api\/?/,'/').replace(/\/$/,'')||'/';
+    method=method.toUpperCase();if(path.includes('?')){query=query||path.slice(path.indexOf('?')+1);path=path.slice(0,path.indexOf('?'));}query=String(query||'').replace(/^\?/,'');path=path.replace(/^\/\.netlify\/functions\/api(?=\/|$)/,'/api').replace(/^\/api\/?/,'/').replace(/\/$/,'')||'/';
     const write=!['GET','HEAD','OPTIONS'].includes(method);
     if(write&&!allowOrigin(headers,env,selfOrigin))return fail(403,'Invalid request origin');
     const input=write?cleanJson(body):{};
@@ -275,6 +303,49 @@ export async function handleApi({method,path,headers={},body='',db,env=globalThi
         await conn.query('COMMIT');return reply(201,{ok:true,id:inserted.rows[0].id});
       }catch(e){await conn.query('ROLLBACK');if(e.code==='23505')return fail(409,'Duplicate payment key');throw e}finally{conn.release()}
     }
+    if(method==='GET'&&path==='/attendance'){
+      const params=new URLSearchParams(query||'');const classId=params.get('class_id');const date=params.get('date')||today();
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
+      const cls=await canMarkClass(db,user,classId);if(!cls)return fail(403,'You cannot take attendance for this class');
+      const r=await q(db,`SELECT s.id,s.name,s.admission_number,e.status,e.updated_at,m.name AS marked_by
+        FROM students s LEFT JOIN attendance_entries e ON e.student_id=s.id AND e.on_date=$3
+        LEFT JOIN staff_users m ON m.id=e.marked_by
+        WHERE s.class_id=$1 AND s.school_id=$2 AND s.status='active' ORDER BY s.name`,[cls.id,user.school_id,date]);
+      return reply(200,{class:{id:cls.id,name:cls.name},date,today:today(),students:r.rows});
+    }
+    if(method==='POST'&&path==='/attendance'){
+      const date=String(input.date||today());
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
+      if(date>today())return fail(422,'Attendance cannot be marked for a future date');
+      const cls=await canMarkClass(db,user,input.class_id);if(!cls)return fail(403,'You cannot take attendance for this class');
+      const entries=Array.isArray(input.entries)?input.entries:[];
+      if(!entries.length||entries.length>200)return fail(422,'Send 1–200 attendance entries');
+      if(!entries.every(x=>validUUID(x?.student_id)&&['present','absent','late','half'].includes(x?.status)))return fail(422,'Invalid attendance entry');
+      const ids=[...new Set(entries.map(x=>x.student_id))];
+      const ok=(await q(db,"SELECT id FROM students WHERE id = ANY($1::uuid[]) AND class_id=$2 AND school_id=$3 AND status='active'",[ids,cls.id,user.school_id])).rows.length;
+      if(ok!==ids.length)return fail(422,'Some students are not in this class');
+      const conn=await db.connect();
+      try{
+        await conn.query('BEGIN');
+        for(const x of entries){
+          await conn.query(`INSERT INTO attendance_entries(student_id,on_date,status,marked_by,updated_at) VALUES($1,$2,$3,$4,now())
+            ON CONFLICT (student_id,on_date) DO UPDATE SET status=EXCLUDED.status,marked_by=EXCLUDED.marked_by,updated_at=now()`,[x.student_id,date,x.status,user.id]);
+        }
+        const counts=entries.reduce((m,x)=>(m[x.status]=(m[x.status]||0)+1,m),{});
+        await conn.query('INSERT INTO audit_events(school_id,actor_id,entity_type,entity_id,action,details) VALUES($1,$2,$3,$4,$5,$6)',[user.school_id,user.id,'class',cls.id,'attendance_saved',JSON.stringify({date,...counts})]);
+        await conn.query('COMMIT');
+      }catch(e){await conn.query('ROLLBACK').catch(()=>{});throw e}finally{conn.release()}
+      return reply(200,{ok:true,saved:entries.length});
+    }
+    if(method==='GET'&&path==='/attendance/absentees'){
+      if(!user.roles.includes('principal')&&!user.roles.includes('office'))return fail(403,'Principal or office access required');
+      const params=new URLSearchParams(query||'');const date=params.get('date')||today();
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
+      const r=await q(db,`SELECT s.id,s.name,s.admission_number,c.name AS class_name,s.guardian_name,s.guardian_phone,s.whatsapp_consent,e.status
+        FROM attendance_entries e JOIN students s ON s.id=e.student_id JOIN classes c ON c.id=s.class_id
+        WHERE s.school_id=$1 AND e.on_date=$2 AND e.status='absent' ORDER BY c.name,s.name`,[user.school_id,date]);
+      return reply(200,{date,absent:r.rows,long_absent:await longAbsentees(db,user.school_id)});
+    }
     if(method==='GET'&&path==='/dashboard'){
       if(!user.roles.includes('principal'))return reply(200,{attendance_by_class:[],escalations:[]});
       const a=await q(db,`SELECT c.id,c.name,COUNT(s.id)::int AS total,COUNT(e.id)::int AS marked,
@@ -285,7 +356,7 @@ export async function handleApi({method,path,headers={},body='',db,env=globalThi
         WHERE c.school_id=$1 GROUP BY c.id,c.name ORDER BY c.name`,[user.school_id,today()]);
       const b=await q(db,`SELECT e.id,e.title,e.urgency,e.status,e.created_at,s.name AS student_name
           FROM teacher_escalations e JOIN students s ON s.id=e.student_id WHERE s.school_id=$1 AND e.status<>'resolved' ORDER BY e.created_at DESC LIMIT 10`,[user.school_id]);
-      return reply(200,{attendance_by_class:a.rows,absent_today:a.rows.reduce((n,r)=>n+Number(r.absent),0),escalations:b.rows});
+      return reply(200,{attendance_by_class:a.rows,absent_today:a.rows.reduce((n,r)=>n+Number(r.absent),0),escalations:b.rows,long_absent:await longAbsentees(db,user.school_id)});
     }
     if(method==='POST'&&path==='/escalations'){
       if(!authorized(user.roles,'observation'))return fail(403,'Teacher access required');

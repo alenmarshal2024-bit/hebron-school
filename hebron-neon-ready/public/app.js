@@ -3,9 +3,10 @@ const $=x=>document.querySelector(x),app=$('#app');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const INR=v=>'₹'+(Number(v||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const roleLabel={principal:'Principal',teacher:'Teacher',accountant:'Accountant',store:'Store',office:'Front Office',canteen:'Canteen',sports:'Sports'};
-const S={schools:[],selectedSchoolId:null,user:null,view:'dashboard',students:[],classes:[],staff:[],dashboard:null,feeSummary:null,ledger:null,selectedStudent:null,modal:'',pendingImport:[],importPreview:null,inviteResult:null,error:'',notice:'',loading:false};
+const S={schools:[],selectedSchoolId:null,user:null,view:'dashboard',students:[],classes:[],staff:[],dashboard:null,feeSummary:null,ledger:null,selectedStudent:null,modal:'',pendingImport:[],importPreview:null,att:{classId:'',date:'',data:null,draft:{}},inviteResult:null,error:'',notice:'',loading:false};
 function has(role){return S.user?.roles?.includes(role)}
 function feeRole(){return has('principal')||has('accountant')}
+function attendanceRole(){return has('principal')||has('teacher')||has('office')}
 function studentRole(){return has('principal')||has('accountant')||has('teacher')||has('office')||has('store')}
 async function api(path,method='GET',data=null){
  const options={method,credentials:'same-origin',headers:{'Accept':'application/json'}};
@@ -18,7 +19,7 @@ async function api(path,method='GET',data=null){
 }
 function toast(msg,error=false){S.notice=msg;S.error=error?msg:'';render();setTimeout(()=>{if(S.notice===msg){S.notice='';$('#toast')?.remove()}},5000)}
 function navi(page){S.view=page;S.modal='';S.error='';loadView().catch(e=>toast(e.message,true))}
-function navItems(){const items=[['dashboard','🏠','Home']];if(studentRole())items.push(['students','🎒','Students']);if(feeRole())items.push(['fees','💳','Fees']);if(has('principal'))items.push(['staff','👩‍🏫','Staff']);if(has('teacher'))items.push(['teacher','🌱','My Class']);items.push(['profile','👤','Profile']);return items}
+function navItems(){const items=[['dashboard','🏠','Home']];if(studentRole())items.push(['students','🎒','Students']);if(feeRole())items.push(['fees','💳','Fees']);if(attendanceRole())items.push(['attendance','📋','Attendance']);if(has('principal'))items.push(['staff','👩‍🏫','Staff']);if(has('teacher'))items.push(['teacher','🌱','My Class']);items.push(['profile','👤','Profile']);return items}
 function field(label,name,value='',type='text',attrs=''){return `<div class="field"><label class="label" for="${esc(name)}">${esc(label)}</label><input id="${esc(name)}" name="${esc(name)}" type="${type}" value="${esc(value)}" ${attrs}/></div>`}
 function select(label,name,values,selected=''){return `<div class="field"><label class="label" for="${esc(name)}">${esc(label)}</label><select id="${esc(name)}" name="${esc(name)}">${values.map(([v,l])=>`<option value="${esc(v)}" ${v===selected?'selected':''}>${esc(l)}</option>`).join('')}</select></div>`}
 const panel=(title,content)=>`<section class="panel"><h3>${esc(title)}</h3>${content}</section>`;
@@ -40,18 +41,36 @@ const rows=d.attendance_by_class||[], total=rows.reduce((n,r)=>n+Number(r.total)
 const metric=(icon,label,value,tone,detail)=>`<div class="card metric ${tone}"><span class="icon">${icon}</span><div><strong>${value}</strong><p class="label">${label}</p><p class="tiny">${detail}</p></div></div>`;
 return `<div class="dashboard-intro"><div><p class="eyebrow">A little care, every day ☀️</p><h2>Welcome, ${esc(S.user.name.split(' ')[0])}</h2><p class="sub">Here is what needs your attention at Hebron today.</p></div><span class="date-chip">📅 ${new Date().toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric'})}</span></div>
 ${S.dashboard?'':notice('Dashboard data could not be loaded. Refresh to try again.','error')}
-<div class="cards dashboard-stats">${metric('🙋','Present today',marked?present:'—','mint','Includes late and half-day entries')}${metric('🎒','Absent today',marked?absent:'—','peach',`${Math.max(0,total-marked)} students not yet marked`)}${metric('🗓️','Absent 3+ school days','—','butter','School calendar not connected')}${metric('📚','Pending approvals','—','lavender','Lesson review not connected')}</div>
+<div class="cards dashboard-stats">${metric('🙋','Present today',marked?present:'—','mint','Includes late and half-day entries')}${metric('🎒','Absent today',marked?absent:'—','peach',`${Math.max(0,total-marked)} students not yet marked`)}${metric('🗓️','Absent 3+ school days',(d.long_absent||[]).length,'butter','Counts only days attendance was taken')}${metric('📚','Pending approvals','—','lavender','Lesson review not connected')}</div>
 <div class="dashboard-grid">
 <section class="panel attendance-panel"><div class="panel-heading"><h3>Attendance today</h3><span class="status ${marked===total&&total?'good':'warn'}">${marked} / ${total} marked</span></div><div class="attendance-overview"><div class="attendance-ring" style="--attendance:${pct}%" role="img" aria-label="${pct}% present among marked students"><div><strong>${marked?pct+'%':'—'}</strong><span>of marked</span></div></div><div class="attendance-legend"><p><i class="dot green"></i>Present <b>${present}</b></p><p><i class="dot coral"></i>Absent <b>${absent}</b></p><p><i class="dot grey"></i>Unmarked <b>${Math.max(0,total-marked)}</b></p></div></div><p class="tiny">Present includes late and half-day records. Unmarked students are excluded from the percentage.</p><h4 class="mt">Attendance by class</h4>${rows.map(r=>`<div class="class-progress"><div><strong>${esc(r.name)}</strong><span>${r.marked?Math.round(Number(r.present)/Number(r.marked)*100)+'%':'Not marked'}</span></div><progress max="${Math.max(1,Number(r.total))}" value="${Number(r.present)}" aria-label="${esc(r.name)} present out of total"></progress><p class="tiny">${Number(r.present)} present · ${Number(r.absent)} absent · ${Number(r.total)-Number(r.marked)} unmarked</p></div>`).join('')||'<div class="empty">No class attendance available yet.</div>'}</section>
 <section class="panel attention-panel"><div class="panel-heading"><h3>Needs attention</h3><span class="status warn">${d.escalations?.length||0} recent</span></div>${d.escalations?.length?d.escalations.map(e=>`<div class="row"><div><div class="name">${esc(e.title)}</div><div class="meta">${esc(e.student_name)}</div></div><span class="status ${e.urgency==='high'?'bad':'warn'}">${esc(e.urgency)}</span></div>`).join(''):'<div class="empty"><span class="empty-icon">🌿</span><strong>No open escalations</strong>Teacher concerns will appear here.</div>'}<p class="tiny mt">Latest 10 unresolved teacher escalations.</p></section>
 <section class="panel quick-panel"><h3>Quick actions</h3><div class="stack"><button class="btn primary full" data-act="navigate" data-page="fees">💳 Record daily fee payment</button><button class="btn full" data-act="navigate" data-page="students">🎒 Student directory</button><button class="btn full" data-act="navigate" data-page="staff">👩‍🏫 Manage teachers</button></div><div class="announcement-note"><span>📣</span><h4>School announcements</h4><p class="sub">Recipient selection, message preview and WhatsApp delivery are not connected in this version.</p></div></section>
-<section class="panel lessons-panel"><div class="panel-heading"><h3>Recent lesson submissions</h3><span class="status">Not connected</span></div><p class="sub">Lesson uploads and approval workflows are not available in this app yet. Pending approvals will appear here once connected.</p></section>
+<section class="panel lessons-panel"><div class="panel-heading"><h3>Absent 3+ school days</h3><span class="status ${(d.long_absent||[]).length?'bad':'good'}">${(d.long_absent||[]).length}</span></div>${(d.long_absent||[]).length?d.long_absent.map(s=>`<div class="row"><div><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.class_name)} · absent since ${esc(String(s.since).slice(0,10))}${s.guardian_phone?' · '+esc(s.guardian_phone):''}</div></div></div>`).join(''):'<div class="empty"><span class="empty-icon">🌿</span><strong>No long absences</strong>Students absent 3 school days in a row appear here.</div>'}<button class="btn full mt" data-act="navigate" data-page="attendance">📋 Take or review attendance</button></section>
 <section class="panel updates-panel"><h3>Today’s updates</h3><div class="row"><div><div class="name">Attendance progress</div><div class="meta">${marked} of ${total} students have a recorded status today.</div></div><span>📋</span></div><div class="row"><div><div class="name">Parent attendance updates</div><div class="meta">10:00 AM IST cutoff · WhatsApp delivery not connected</div></div><span>💬</span></div></section>
 </div>`;
 }
 if(has('accountant'))return welcome()+heading('Fee collection','Record received payments and review balances.')+financeSummary()+panel('Quick actions',`<button class="btn primary" data-act="navigate" data-page="fees">💳 Open fee register</button>`);
-return welcome()+heading('Teacher workspace','Only students from your assigned classes appear here.')+`<div class="mini-grid">${`<div class="card"><div class="icon">👧</div><p class="label">My students</p><strong>${S.students.length}</strong></div>`}<div class="card"><div class="icon">🌱</div><p class="label">Student care</p><strong>My class</strong></div></div><div class="mt">${panel('What you can do',`<div class="stack"><button class="btn primary full" data-act="navigate" data-page="teacher">Daily & weekly student observations</button><button class="btn full" data-act="navigate" data-page="students">View my class register</button></div>`)}</div>`;
+return welcome()+heading('Teacher workspace','Only students from your assigned classes appear here.')+`<div class="mini-grid">${`<div class="card"><div class="icon">👧</div><p class="label">My students</p><strong>${S.students.length}</strong></div>`}<div class="card"><div class="icon">🌱</div><p class="label">Student care</p><strong>My class</strong></div></div><div class="mt">${panel('What you can do',`<div class="stack"><button class="btn primary full" data-act="navigate" data-page="attendance">📋 Take today's attendance</button><button class="btn full" data-act="navigate" data-page="teacher">Daily & weekly student observations</button><button class="btn full" data-act="navigate" data-page="students">View my class register</button></div>`)}</div>`;
 }
+const ATT=[['present','P','Present'],['absent','A','Absent'],['late','L','Late'],['half','H','Half day']];
+const todayIST=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'});
+function attStatus(id){return S.att.draft[id]??S.att.data?.students.find(x=>x.id===id)?.status??''}
+function attendancePage(){const A=S.att,d=A.data;
+ const classes=S.classes;
+ const top=heading('Daily attendance','Mark each student, then save. You can come back and correct today\'s register at any time.')+
+ `<div class="bar mb att-controls"><div class="field"><label class="label" for="att-class">Class</label><select id="att-class">${classes.length?'':'<option value="">No classes assigned</option>'}${classes.map(c=>`<option value="${esc(c.id)}" ${c.id===A.classId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div><div class="field"><label class="label" for="att-date">Date</label><input id="att-date" type="date" value="${esc(A.date||todayIST())}" max="${todayIST()}"/></div></div>`;
+ if(!d)return top+panel('Register',classes.length?'<p class="sub">Loading the class register…</p>':'<div class="empty">No classes are assigned to you yet. Ask the principal to assign your class.</div>');
+ const counts={present:0,absent:0,late:0,half:0,'':0};d.students.forEach(s=>counts[attStatus(s.id)]++);
+ const unsaved=Object.keys(A.draft).length;
+ return top+`<div class="cards att-summary">${[['🙋','Present',counts.present,'mint'],['🎒','Absent',counts.absent,'peach'],['⏰','Late / half day',counts.late+counts.half,'butter'],['❔','Not marked',counts[''],'lavender']].map(([i,l,v,t])=>`<div class="card metric ${t}"><span class="icon">${i}</span><div><strong>${v}</strong><p class="label">${l}</p></div></div>`).join('')}</div>`+
+ panel(`${d.class.name} · ${new Date(d.date+'T00:00:00').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'short'})}`,
+ d.students.length?`<div class="bar mb"><button class="btn" data-act="att-all">✓ Mark everyone present</button><span class="tiny grow">${unsaved?`<strong>${unsaved} unsaved change${unsaved>1?'s':''}</strong>`:'All changes saved'}</span></div>
+ <div class="att-list">${d.students.map(s=>{const st=attStatus(s.id);return `<div class="row att-row ${st?'att-'+st:''}"><div><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.admission_number)}${s.marked_by&&!A.draft[s.id]?' · marked by '+esc(s.marked_by):''}</div></div><div class="att-buttons" role="group" aria-label="Attendance for ${esc(s.name)}">${ATT.map(([v,k,l])=>`<button type="button" class="att-btn ${st===v?'on att-'+v:''}" data-act="att-set" data-id="${esc(s.id)}" data-status="${v}" title="${l}" aria-pressed="${st===v}">${k}</button>`).join('')}</div></div>`}).join('')}</div>
+ <button class="btn primary full mt" data-act="att-save" ${unsaved||counts['']<d.students.length?'':'disabled'}>Save attendance</button>`:'<div class="empty">No active students in this class yet.</div>');
+}
+async function loadAttendance(){const A=S.att;if(!A.classId||!S.classes.some(c=>c.id===A.classId))A.classId=S.classes[0]?.id||'';A.date=A.date||todayIST();A.draft={};A.data=null;
+ if(A.classId)A.data=await api(`attendance?class_id=${encodeURIComponent(A.classId)}&date=${encodeURIComponent(A.date)}`);}
 function studentsPage(){const options=S.classes.map(c=>[c.name,c.name]);
  return heading('Students','Add a single student or import a complete class roster.',has('principal')?`<button class="btn primary" data-act="modal" data-modal="student">+ Add student</button>`:'')+`<div class="bar mb">${has('principal')?`<button class="btn" data-act="modal" data-modal="import">📄 Import CSV</button><button class="btn" data-act="template">⬇ CSV template</button>`:''}<label class="grow screen-reader" for="student-search">Search students</label><input id="student-search" placeholder="🔍 Search by name or admission…" style="flex:1;min-width:170px;border:1px solid var(--line);border-radius:12px;padding:11px"/></div>
  ${panel('Student directory',`<div id="student-list">${studentList(S.students)}</div>`)}`;
@@ -95,13 +114,13 @@ function onboarding(){const u=S.user;
  return null;
 }
 function render(){if(!S.user){app.innerHTML=login();return}const onboard=onboarding();if(onboard){app.innerHTML=onboard;return}
- const titles={dashboard:'Home',students:'Students',fees:'Fees',staff:'Staff',teacher:'Student Care',profile:'Profile'};
- let body=S.view==='dashboard'?dashboard():S.view==='students'?studentsPage():S.view==='fees'?feesPage():S.view==='staff'?staffPage():S.view==='teacher'?teacherPage():profilePage();
+ const titles={attendance:'Attendance',dashboard:'Home',students:'Students',fees:'Fees',staff:'Staff',teacher:'Student Care',profile:'Profile'};
+ let body=S.view==='dashboard'?dashboard():S.view==='students'?studentsPage():S.view==='fees'?feesPage():S.view==='staff'?staffPage():S.view==='teacher'?teacherPage():S.view==='attendance'?attendancePage():profilePage();
  app.innerHTML=`<div class="app"><div class="shell">${topbar()}${body}${notice('Real-app foundation: Neon connection and live service deployment require configuration. WhatsApp, storage, AI and realtime are not active in the UI.','warn')}<p class="tiny mt">Other school modules are available for fictional-data preview only: <a href="/preview/" target="_blank" rel="noreferrer">Open full demo ↗</a></p></div>
  <nav class="nav" aria-label="Main navigation"><div class="nav-inner">${navItems().map(([id,icon,label])=>`<button data-act="navigate" data-page="${id}" class="${S.view===id?'active':''}"><span>${icon}</span>${label}</button>`).join('')}</div></nav>${modalContent()}${S.notice?`<div class="toast" id="toast">${esc(S.notice)}</div>`:''}</div>`;
 }
 async function loadView(){if(!S.user)return render();if(S.user.must_change_password||(has('teacher')&&!S.user.profile_complete))return render();
- if(S.view==='students'||S.view==='fees'||S.view==='teacher'||S.view==='dashboard'){
+ if(S.view==='students'||S.view==='fees'||S.view==='teacher'||S.view==='dashboard'||S.view==='attendance'){
    const r=await Promise.allSettled([api('students'),api('classes')]);
    if(r[0].status==='fulfilled')S.students=r[0].value.students;
    if(r[1].status==='fulfilled')S.classes=r[1].value.classes;
@@ -110,6 +129,7 @@ async function loadView(){if(!S.user)return render();if(S.user.must_change_passw
   const a=await Promise.allSettled([api('dashboard'),feeRole()&&has('accountant')?api('fees/summary'):Promise.resolve(null)]);
   S.dashboard=a[0].status==='fulfilled'?a[0].value:null;if(a[1].status==='fulfilled'&&a[1].value)S.feeSummary=a[1].value;
  }
+ if(S.view==='attendance')await loadAttendance();
  if(S.view==='fees')S.feeSummary=await api('fees/summary');
  if(S.view==='staff')S.staff=(await api('staff')).staff;
  render();
@@ -119,7 +139,7 @@ async function refreshUser(){try{S.user=(await api('me')).user; if(S.user?.is_pl
 function download(name,text,type='text/csv'){const url=URL.createObjectURL(new Blob([text],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),800)}
 function template(){download('hebron_student_import_template.csv','admission_number,name,class,guardian_name,guardian_phone,preferred_language\nHB2001,"Sample Student",Class 3,"Sample Guardian",+919999999999,en\nHB2002,"Demo Student",Class 4,"Demo Guardian",+919888888888,ml\n')}
 function obj(form){return Object.fromEntries(new FormData(form))}
-app.addEventListener('change',async e=>{if(e.target.id!=='school-switch')return;const id=e.target.value;if(!S.schools.some(x=>x.id===id))return;S.selectedSchoolId=id;S.students=[];S.classes=[];S.staff=[];S.dashboard=null;S.feeSummary=null;S.ledger=null;S.selectedStudent=null;S.importPreview=null;S.pendingImport=[];S.view='dashboard';try{await loadView()}catch(err){toast(err.message,true)}});
+app.addEventListener('change',async e=>{if(e.target.id!=='school-switch')return;const id=e.target.value;if(!S.schools.some(x=>x.id===id))return;S.selectedSchoolId=id;S.students=[];S.classes=[];S.staff=[];S.dashboard=null;S.feeSummary=null;S.ledger=null;S.selectedStudent=null;S.importPreview=null;S.pendingImport=[];S.att={classId:'',date:'',data:null,draft:{}};S.view='dashboard';try{await loadView()}catch(err){toast(err.message,true)}});
 app.addEventListener('click',async e=>{
  const b=e.target.closest('[data-act]');if(!b)return;const act=b.dataset.act;
  try{
@@ -127,6 +147,12 @@ app.addEventListener('click',async e=>{
   if(act==='modal'){S.modal=b.dataset.modal;S.importPreview=null;S.pendingImport=[];render();return}
   if(act==='close'){S.modal='';render();return}
   if(act==='template')return template();
+  if(act==='att-set'){S.att.draft[b.dataset.id]=b.dataset.status;const saved=S.att.data?.students.find(x=>x.id===b.dataset.id)?.status;if(saved===b.dataset.status)delete S.att.draft[b.dataset.id];render();return}
+  if(act==='att-all'){for(const s of S.att.data?.students||[]){if(s.status!=='present')S.att.draft[s.id]='present';else delete S.att.draft[s.id]}render();return}
+  if(act==='att-save'){const d=S.att.data;const entries=d.students.map(s=>({student_id:s.id,status:attStatus(s.id)})).filter(x=>x.status);
+    const missing=d.students.length-entries.length;if(missing&&!confirm(`${missing} student${missing>1?'s are':' is'} not marked yet. Save the others anyway?`))return;
+    if(!entries.length)return toast('Mark at least one student first',true);
+    b.disabled=true;await api('attendance','POST',{class_id:d.class.id,date:d.date,entries});await loadAttendance();render();return toast(`Attendance saved for ${entries.length} student${entries.length>1?'s':''}`)}
   if(act==='disable'){
     if(!confirm('Remove staff access? Historical records will stay available to authorized staff.'))return;
     await api('staff/'+b.dataset.id,'PATCH',{status:'disabled'});await loadView();return toast('Staff access revoked');
@@ -149,6 +175,11 @@ app.addEventListener('change',async e=>{
   const file=e.target.files?.[0];if(!file)return;
   if(file.size>3_000_000)return toast('CSV must be smaller than 3 MB',true);
   try{S.pendingImport=rowsFromCsv(await file.text());S.importPreview=null;render();toast(`${S.pendingImport.length} rows loaded. Select Check rows against Neon.`)}catch(x){toast(x.message,true)}
+ }
+ if(e.target.id==='att-class'||e.target.id==='att-date'){
+  if(Object.keys(S.att.draft).length&&!confirm('You have unsaved attendance changes. Discard them?')){render();return}
+  if(e.target.id==='att-class')S.att.classId=e.target.value;else S.att.date=e.target.value>todayIST()?todayIST():e.target.value;
+  try{await loadAttendance();render()}catch(x){toast(x.message,true)}
  }
  if(e.target.id==='ledger-select'){
   const id=e.target.value;S.selectedStudent=id;S.ledger=id?await api('fees/students/'+id):null;
