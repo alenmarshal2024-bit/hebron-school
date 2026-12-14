@@ -53,7 +53,7 @@ export function authorized(roles,action){
   if(action==='student:read')return [...set].some(x=>['teacher','accountant','store','office'].includes(x));
   if(action==='attendance')return set.has('teacher')||set.has('office');
   if(action==='observation')return set.has('teacher');
-  if(action==='fees')return set.has('accountant');
+  if(action==='fees')return set.has('accountant')||set.has('office');
   if(action==='store')return set.has('store');
   if(action==='profile')return set.size>0;
   return false;

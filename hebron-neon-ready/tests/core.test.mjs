@@ -201,9 +201,9 @@ test('Attendance: teachers cannot open a class they are not assigned to',async()
 test('Attendance: future dates and unknown statuses are rejected',async()=>{
  const cls='33333333-3333-4333-8333-333333333333',sid='66666666-6666-4666-8666-666666666666';
  const db={query:async(sql)=>{
-  if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(['principal'])],rowCount:1};
+  if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(['teacher'])],rowCount:1};
   if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};
-  if(sql.includes('FROM classes c WHERE c.id=$1'))return {rows:[{id:cls,name:'Class 3'}],rowCount:1};
+  if(sql.includes('FROM classes c WHERE c.id=$1'))return {rows:[{id:cls,name:'Class 3',class_teacher_id:fakeUser([]).id}],rowCount:1};
   return {rows:[],rowCount:0};
  }};
  const future=await handleApi({method:'POST',path:'/api/attendance',headers,body:JSON.stringify({class_id:cls,date:'2099-01-01',entries:[{student_id:sid,status:'present'}]}),db});
@@ -216,4 +216,24 @@ test('WhatsApp numbers are normalised for Indian parents and junk is rejected',a
  assert.equal(waNumber('+91 98765-43210'),'919876543210');assert.equal(waNumber('9876543210'),'919876543210');assert.equal(waNumber('09876543210'),'919876543210');
  assert.equal(waNumber('12345'),null);assert.equal(waNumber(''),null);
  assert.match(composeAbsence({guardian:'Mrs Rao',student:'Asha',className:'Class 3',date:'2026-12-15',school:'Hebron School'}),/Asha \(Class 3\) was marked absent today, Tuesday, 15 December/);
+});
+
+test('Roles: principal views but cannot mark attendance; only principal messages parents; office collects fees',async()=>{
+ const cls='33333333-3333-4333-8333-333333333333',sid='66666666-6666-4666-8666-666666666666';
+ const dbFor=roles=>({query:async(sql)=>{
+  if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(roles)],rowCount:1};
+  if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};
+  if(sql.includes('FROM classes c WHERE c.id=$1'))return {rows:[{id:cls,name:'Class 3',class_teacher_id:null}],rowCount:1};
+  return {rows:[],rowCount:0};
+ }});
+ const mark=await handleApi({method:'POST',path:'/api/attendance',headers,body:JSON.stringify({class_id:cls,entries:[{student_id:sid,status:'present'}]}),db:dbFor(['principal'])});
+ assert.equal(mark.statusCode,403);
+ const view=await handleApi({method:'GET',path:'/api/attendance',query:'class_id='+cls,headers,db:dbFor(['principal'])});
+ assert.equal(view.statusCode,200);assert.equal(JSON.parse(view.body).can_mark,false);
+ for(const roles of [['teacher'],['office']]){
+  const m=await handleApi({method:'GET',path:'/api/messages',headers,db:dbFor(roles)});assert.equal(m.statusCode,403);
+ }
+ const fees=await handleApi({method:'GET',path:'/api/fees/summary',headers,db:dbFor(['office'])});assert.equal(fees.statusCode,200);
+ const tfees=await handleApi({method:'GET',path:'/api/fees/summary',headers,db:dbFor(['teacher'])});assert.equal(tfees.statusCode,403);
+ const officeAdd=await handleApi({method:'POST',path:'/api/students',headers,body:JSON.stringify({name:'New Kid',admission_number:'HB9',class:'Class 3'}),db:dbFor(['office'])});assert.equal(officeAdd.statusCode,403);
 });

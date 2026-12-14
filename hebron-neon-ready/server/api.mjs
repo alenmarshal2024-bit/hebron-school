@@ -41,12 +41,24 @@ async function requireClassTeacher(db,u,studentId){
   const r=await q(db,'SELECT s.id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.id=$1 AND s.school_id=$2 AND c.class_teacher_id=$3',[studentId,u.school_id,u.id]);
   return r.rowCount>0;
 }
-async function canMarkClass(db,u,classId){
+async function teachesClass(db,u,c){
+  if(!u.roles.includes('teacher'))return false;
+  if(c.class_teacher_id===u.id)return true;
+  return (await q(db,'SELECT 1 FROM staff_class_assignments WHERE staff_id=$1 AND class_id=$2',[u.id,c.id])).rowCount>0;
+}
+// Teachers take attendance for their own classes. The principal and office can view registers but not mark them.
+async function canViewClass(db,u,classId){
   if(!validUUID(classId))return null;
   const c=(await q(db,`SELECT c.id,c.name,c.class_teacher_id FROM classes c WHERE c.id=$1 AND c.school_id=$2`,[classId,u.school_id])).rows[0];
   if(!c)return null;
-  if(u.roles.includes('principal')||u.roles.includes('office'))return c;
-  if(!u.roles.includes('teacher'))return null;
+  c.can_mark=await teachesClass(db,u,c);
+  if(c.can_mark||u.roles.includes('principal')||u.roles.includes('office'))return c;
+  return null;
+}
+async function canMarkClass(db,u,classId){
+  if(!validUUID(classId))return null;
+  const c=(await q(db,`SELECT c.id,c.name,c.class_teacher_id FROM classes c WHERE c.id=$1 AND c.school_id=$2`,[classId,u.school_id])).rows[0];
+  if(!c||!u.roles.includes('teacher'))return null;
   if(c.class_teacher_id===u.id)return c;
   const a=await q(db,'SELECT 1 FROM staff_class_assignments WHERE staff_id=$1 AND class_id=$2',[u.id,classId]);
   return a.rowCount?c:null;
@@ -84,8 +96,9 @@ export function composeAnnouncement({title,body,eventDate,school}){
   return `Dear Parent,\n\n📢 ${title}${eventDate?'\n📅 '+niceDate(eventDate):''}\n\n${body}\n\nThank you,\n${school}`;
 }
 async function messageScope(db,u){
-  if(u.roles.includes('principal')||u.roles.includes('office'))return {all:true,classIds:[]};
-  if(!u.roles.includes('teacher'))return null;
+  // Parent communication is managed only by the principal.
+  if(u.roles.includes('principal'))return {all:true,classIds:[]};
+  return null;
   const r=await q(db,`SELECT c.id FROM classes c WHERE c.school_id=$1 AND (c.class_teacher_id=$2 OR EXISTS(SELECT 1 FROM staff_class_assignments a WHERE a.class_id=c.id AND a.staff_id=$2))`,[u.school_id,u.id]);
   return {all:false,classIds:r.rows.map(x=>x.id)};
 }
@@ -98,6 +111,18 @@ async function upsertDraft(db,m){
   await q(db,`INSERT INTO parent_message_queue(student_id,message_type,rendered_message,status,recipient_snapshot,queued_by,school_id,class_id,on_date,guardian_name,dedupe_key,announcement_id)
     VALUES($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10,$11)`,[m.student_id,m.type,m.text,m.phone,m.queued_by,m.school_id,m.class_id,m.date,m.guardian,m.dedupe_key,m.announcement_id||null]);
   return 'created';
+}
+// Principal can add students to any class; teachers only to classes they teach.
+async function studentClassesFor(db,u,conn=null){
+  const run=(sql,p)=>conn?conn.query(sql,p):q(db,sql,p);
+  if(u.roles.includes('principal'))return (await run('SELECT id,name FROM classes WHERE school_id=$1',[u.school_id])).rows;
+  if(!u.roles.includes('teacher'))return null;
+  return (await run(`SELECT c.id,c.name FROM classes c WHERE c.school_id=$1 AND (c.class_teacher_id=$2 OR EXISTS(SELECT 1 FROM staff_class_assignments a WHERE a.class_id=c.id AND a.staff_id=$2))`,[u.school_id,u.id])).rows;
+}
+async function explainClassErrors(db,u,rows){
+  if(u.roles.includes('principal'))return rows;
+  const all=new Set((await q(db,'SELECT lower(name) AS n FROM classes WHERE school_id=$1',[u.school_id])).rows.map(x=>x.n));
+  return rows.map(r=>!r.valid&&/class/i.test(r.error||'')&&all.has(String(r.class||'').trim().toLowerCase())?{...r,error:'Not one of your classes'}:r);
 }
 async function readStudents(db,u){
   const principal=u.roles.includes('principal');const teacher=u.roles.includes('teacher');
@@ -161,6 +186,8 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       const admin=await q(db,'SELECT 1 FROM platform_admins WHERE user_id=$1 AND is_active=true',[u.id]);
       u.is_platform_admin=admin.rowCount>0;
       if(u.is_platform_admin)u.roles=[...new Set([...u.roles,'principal'])];
+      const sc=(await q(db,'SELECT id,name,logo_path,settings FROM schools WHERE id=$1',[u.school_id])).rows[0];
+      if(sc)u.school={id:sc.id,name:sc.name,logo_path:sc.logo_path,accent:sc.settings?.accent||null};
       const token=randomToken();
       await q(db,"INSERT INTO sessions(staff_id,token_hash,expires_at) VALUES($1,$2,now()+interval '7 days')",[u.id,await tokenHash(token)]);
       return reply(200,{user:actorView(u)}, {'Set-Cookie':cookieForSession(token)});
@@ -208,9 +235,9 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       return reply(200,{students:await readStudents(db,user)});
     }
     if(method==='POST'&&path==='/students'){
-      if(!user.roles.includes('principal'))return fail(403,'Only principal may add students');
+      const allowed=await studentClassesFor(db,user);if(!allowed)return fail(403,'Only teachers and the principal can add students');
       const v=validateStudent(input);if(v.error)return fail(422,v.error);const s=v.value;
-      const cls=(await q(db,'SELECT id FROM classes WHERE school_id=$1 AND lower(name)=lower($2)',[user.school_id,s.class])).rows[0];if(!cls)return fail(422,'Class not found');
+      const cls=allowed.find(c=>c.name.toLowerCase()===s.class.toLowerCase());if(!cls)return fail(422,user.roles.includes('principal')?'Class not found':'You can only add students to your own classes');
       try{
         const r=await q(db,`INSERT INTO students(school_id,class_id,admission_number,name,guardian_name,guardian_phone,preferred_language)
            VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,admission_number,name`,[user.school_id,cls.id,s.admission_number,s.name,s.guardian_name,s.guardian_phone,s.preferred_language]);
@@ -219,23 +246,22 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       }catch(err){if(err.code==='23505')return fail(409,'Duplicate admission number');throw err;}
     }
     if(method==='POST'&&path==='/students/import/preview'){
-      if(!user.roles.includes('principal'))return fail(403,'Only principal may import students');
+      const classes=await studentClassesFor(db,user);if(!classes)return fail(403,'Only teachers and the principal can import students');
       if(!Array.isArray(input.rows)||input.rows.length>1000)return fail(422,'Send no more than 1000 rows');
-      const classes=(await q(db,'SELECT id,name FROM classes WHERE school_id=$1',[user.school_id])).rows;
       const existing=new Set((await q(db,'SELECT admission_number FROM students WHERE school_id=$1',[user.school_id])).rows.map(x=>x.admission_number));
-      const rows=previewRows(input.rows,classes,existing);
+      const rows=await explainClassErrors(db,user,previewRows(input.rows,classes,existing));
       return reply(200,{rows,valid:rows.filter(x=>x.valid).length,invalid:rows.filter(x=>!x.valid).length});
     }
     if(method==='POST'&&path==='/students/import'){
-      if(!user.roles.includes('principal'))return fail(403,'Only principal may import students');
+      if(!await studentClassesFor(db,user))return fail(403,'Only teachers and the principal can import students');
       if(!Array.isArray(input.rows)||input.rows.length<1||input.rows.length>1000)return fail(422,'Provide 1–1000 student rows');
       // Validation and writing happen inside one database transaction; no partial import due to server errors.
       const conn=await db.connect();let result;
       try{
         await conn.query('BEGIN');
-        const classes=(await conn.query('SELECT id,name FROM classes WHERE school_id=$1',[user.school_id])).rows;
+        const classes=await studentClassesFor(db,user,conn);
         const existing=new Set((await conn.query('SELECT admission_number FROM students WHERE school_id=$1 FOR UPDATE',[user.school_id])).rows.map(x=>x.admission_number));
-        const preview=previewRows(input.rows,classes,existing);let accepted=0;
+        const preview=await explainClassErrors(db,user,previewRows(input.rows,classes,existing));let accepted=0;
         for(const x of preview.filter(x=>x.valid)){
           try {
             await conn.query('SAVEPOINT student_row');
@@ -338,18 +364,18 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     if(method==='GET'&&path==='/attendance'){
       const params=new URLSearchParams(query||'');const classId=params.get('class_id');const date=params.get('date')||today();
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
-      const cls=await canMarkClass(db,user,classId);if(!cls)return fail(403,'You cannot take attendance for this class');
+      const cls=await canViewClass(db,user,classId);if(!cls)return fail(403,'You cannot view attendance for this class');
       const r=await q(db,`SELECT s.id,s.name,s.admission_number,e.status,e.updated_at,m.name AS marked_by
         FROM students s LEFT JOIN attendance_entries e ON e.student_id=s.id AND e.on_date=$3
         LEFT JOIN staff_users m ON m.id=e.marked_by
         WHERE s.class_id=$1 AND s.school_id=$2 AND s.status='active' ORDER BY s.name`,[cls.id,user.school_id,date]);
-      return reply(200,{class:{id:cls.id,name:cls.name},date,today:today(),students:r.rows});
+      return reply(200,{class:{id:cls.id,name:cls.name},date,today:today(),can_mark:!!cls.can_mark,students:r.rows});
     }
     if(method==='POST'&&path==='/attendance'){
       const date=String(input.date||today());
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
       if(date>today())return fail(422,'Attendance cannot be marked for a future date');
-      const cls=await canMarkClass(db,user,input.class_id);if(!cls)return fail(403,'You cannot take attendance for this class');
+      const cls=await canMarkClass(db,user,input.class_id);if(!cls)return fail(403,'Only the class\'s teacher can take attendance');
       const entries=Array.isArray(input.entries)?input.entries:[];
       if(!entries.length||entries.length>200)return fail(422,'Send 1–200 attendance entries');
       if(!entries.every(x=>validUUID(x?.student_id)&&['present','absent','late','half'].includes(x?.status)))return fail(422,'Invalid attendance entry');
@@ -379,7 +405,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       return reply(200,{date,absent:r.rows,long_absent:await longAbsentees(db,user.school_id)});
     }
     if(method==='GET'&&path==='/messages'){
-      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are for teachers, office and principal');
+      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are managed by the principal');
       const params=new URLSearchParams(query||'');const status=['draft','sent','skipped'].includes(params.get('status'))?params.get('status'):'draft';
       const r=await q(db,`SELECT m.id,m.message_type,m.rendered_message,m.status,m.recipient_snapshot AS phone,m.guardian_name,m.on_date::text AS on_date,m.created_at,m.sent_at,
           s.name AS student_name,c.name AS class_name,su.name AS sent_by_name
@@ -389,7 +415,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       return reply(200,{messages:r.rows.map(m=>({...m,wa:waNumber(m.phone)}))});
     }
     if(method==='POST'&&path==='/messages/prepare'){
-      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are for teachers, office and principal');
+      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are managed by the principal');
       const kind=input.kind,date=String(input.date||today());
       if(!['daily','absence'].includes(kind))return fail(422,'Unknown message kind');
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date>today())return fail(422,'Invalid date');
@@ -427,7 +453,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       return reply(200,counts);
     }
     if(method==='POST'&&path==='/announcements'){
-      if(!user.roles.includes('principal')&&!user.roles.includes('office'))return fail(403,'Only principal or office can send announcements');
+      if(!user.roles.includes('principal'))return fail(403,'Only the principal can send announcements');
       const title=String(input.title||'').trim(),text=String(input.body||'').trim(),eventDate=input.event_date?String(input.event_date):null;
       const classIds=Array.isArray(input.class_ids)?input.class_ids:[];
       if(title.length<3||title.length>120||text.length<3||text.length>1500)return fail(422,'Add a title (3–120 characters) and a message (3–1500 characters)');
@@ -447,7 +473,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       return reply(201,{...counts,group_text:msg});
     }
     if(method==='POST'&&/^\/messages\/[0-9a-f-]+\/status$/.test(path)){
-      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are for teachers, office and principal');
+      const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are managed by the principal');
       const id=path.split('/')[2];const status=input.status;if(!validUUID(id)||!['sent','skipped','draft'].includes(status))return fail(422,'Invalid message update');
       const r=await q(db,`UPDATE parent_message_queue SET status=$1,sent_at=CASE WHEN $1='sent' THEN now() ELSE NULL END,sent_by=CASE WHEN $1='sent' THEN $2::uuid ELSE NULL END
         WHERE id=$3 AND school_id=$4 AND ($5::boolean OR class_id = ANY($6::uuid[])) RETURNING id`,[status,user.id,id,user.school_id,scope.all,scope.classIds]);
