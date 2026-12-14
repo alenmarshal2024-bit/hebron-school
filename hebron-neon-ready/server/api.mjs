@@ -6,6 +6,8 @@ const reply=(status,data,headers={})=>({statusCode:status,headers:{'Content-Type
 const fail=(status,msg)=>reply(status,{error:msg});
 const validUUID=s=>/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(s||''));
 const q=(db,sql,params=[])=>db.query(sql,params);
+// A real calendar date in YYYY-MM-DD form (rejects 2026-02-30, 2026-13-01, etc.).
+export function isDate(v){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(v||'')))return false;const d=new Date(v+'T00:00:00Z');return !isNaN(d)&&d.toISOString().slice(0,10)===v;}
 function cleanJson(body){if(body?.length>2_000_000)throw Error('Request body too large');return body?JSON.parse(body):{};}
 function allowOrigin(headers,env,selfOrigin){const origin=headers.origin||headers.Origin;return !origin||origin===selfOrigin||(!!env.CORS_ORIGIN&&origin===env.CORS_ORIGIN)||origin==='http://localhost:4173';}
 async function actor(db,headers){
@@ -296,7 +298,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
             VALUES($1,$2,$3,$4,$5,'invited',$6,true) RETURNING id,email,name,roles`,[user.school_id,email,name,hash,roles,!roles.includes('teacher')]);
         const u=r.rows[0];
         for(const c of classIds){
-          const check=(await conn.query('SELECT id FROM classes WHERE id=$1 AND school_id=$2',[c,user.school_id])).rows[0];if(!check)throw Error('Invalid assigned class');
+          const check=(await conn.query('SELECT id FROM classes WHERE id=$1 AND school_id=$2',[c,user.school_id])).rows[0];if(!check){await conn.query('ROLLBACK');return fail(422,'One of the selected classes does not belong to this school');}
           await conn.query('INSERT INTO staff_class_assignments(staff_id,class_id) VALUES($1,$2)',[u.id,c]);
           if(input.class_teacher_id===c)await conn.query('UPDATE classes SET class_teacher_id=$1 WHERE id=$2 AND school_id=$3',[u.id,c,user.school_id]);
         }
@@ -337,6 +339,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       if(!authorized(user.roles,'fees'))return fail(403,'Financial access denied');
       const id=String(input.student_id||'');const amt=toPaise(input.amount_rupees);const cat=String(input.category||'').trim().slice(0,80);
       if(!validUUID(id)||!cat)return fail(422,'Invalid fee charge');
+      if(input.due_on&&!isDate(input.due_on))return fail(422,'Invalid due date');
       const exists=(await q(db,'SELECT 1 FROM students WHERE id=$1 AND school_id=$2',[id,user.school_id])).rowCount;
       if(!exists)return fail(404,'Student not found');
       const r=await q(db,'INSERT INTO fee_charges(student_id,category,amount_paise,due_on,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',[id,cat,amt,input.due_on||null,user.id]);
@@ -347,7 +350,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       if(!authorized(user.roles,'fees'))return fail(403,'Financial access denied');
       const studentId=String(input.student_id||'');const amount=toPaise(input.amount_rupees);
       const methodName=String(input.payment_method||'');const date=String(input.paid_on||today());const key=String(input.idempotency_key||'');
-      if(!validUUID(studentId)||!['Cash','UPI','Bank transfer','Cheque','Other'].includes(methodName)||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)||key.length<16||key.length>90)return fail(422,'Invalid payment fields');
+      if(!validUUID(studentId)||!['Cash','UPI','Bank transfer','Cheque','Other'].includes(methodName)||!isDate(date)||key.length<16||key.length>90)return fail(422,'Invalid payment fields');
       const conn=await db.connect();
       try{
         await conn.query('BEGIN');
@@ -363,7 +366,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     }
     if(method==='GET'&&path==='/attendance'){
       const params=new URLSearchParams(query||'');const classId=params.get('class_id');const date=params.get('date')||today();
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
+      if(!isDate(date))return fail(422,'Invalid date');
       const cls=await canViewClass(db,user,classId);if(!cls)return fail(403,'You cannot view attendance for this class');
       const r=await q(db,`SELECT s.id,s.name,s.admission_number,e.status,e.updated_at,m.name AS marked_by
         FROM students s LEFT JOIN attendance_entries e ON e.student_id=s.id AND e.on_date=$3
@@ -373,7 +376,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     }
     if(method==='POST'&&path==='/attendance'){
       const date=String(input.date||today());
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
+      if(!isDate(date))return fail(422,'Invalid date');
       if(date>today())return fail(422,'Attendance cannot be marked for a future date');
       const cls=await canMarkClass(db,user,input.class_id);if(!cls)return fail(403,'Only the class\'s teacher can take attendance');
       const entries=Array.isArray(input.entries)?input.entries:[];
@@ -398,7 +401,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     if(method==='GET'&&path==='/attendance/absentees'){
       if(!user.roles.includes('principal')&&!user.roles.includes('office'))return fail(403,'Principal or office access required');
       const params=new URLSearchParams(query||'');const date=params.get('date')||today();
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail(422,'Invalid date');
+      if(!isDate(date))return fail(422,'Invalid date');
       const r=await q(db,`SELECT s.id,s.name,s.admission_number,c.name AS class_name,s.guardian_name,s.guardian_phone,s.whatsapp_consent,e.status
         FROM attendance_entries e JOIN students s ON s.id=e.student_id JOIN classes c ON c.id=s.class_id
         WHERE s.school_id=$1 AND e.on_date=$2 AND e.status='absent' ORDER BY c.name,s.name`,[user.school_id,date]);
@@ -418,7 +421,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       const scope=await messageScope(db,user);if(!scope)return fail(403,'Parent messages are managed by the principal');
       const kind=input.kind,date=String(input.date||today());
       if(!['daily','absence'].includes(kind))return fail(422,'Unknown message kind');
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date>today())return fail(422,'Invalid date');
+      if(!isDate(date)||date>today())return fail(422,'Invalid date');
       const school=(await q(db,'SELECT name FROM schools WHERE id=$1',[user.school_id])).rows[0]?.name||'School';
       const counts={created:0,updated:0,kept:0,no_phone:0};
       if(kind==='absence'){
@@ -457,7 +460,7 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       const title=String(input.title||'').trim(),text=String(input.body||'').trim(),eventDate=input.event_date?String(input.event_date):null;
       const classIds=Array.isArray(input.class_ids)?input.class_ids:[];
       if(title.length<3||title.length>120||text.length<3||text.length>1500)return fail(422,'Add a title (3–120 characters) and a message (3–1500 characters)');
-      if(eventDate&&!/^\d{4}-\d{2}-\d{2}$/.test(eventDate))return fail(422,'Invalid event date');
+      if(eventDate&&!isDate(eventDate))return fail(422,'Invalid event date');
       if(classIds.length>50||!classIds.every(validUUID))return fail(422,'Invalid class selection');
       const school=(await q(db,'SELECT name FROM schools WHERE id=$1',[user.school_id])).rows[0]?.name||'School';
       const a=(await q(db,'INSERT INTO announcements(school_id,title,body,event_date,class_ids,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[user.school_id,title,text,eventDate,classIds,user.id])).rows[0];

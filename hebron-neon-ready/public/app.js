@@ -10,7 +10,7 @@ function applyTheme(){const a=school().accent;const ok=/^#[0-9a-f]{6}$/i.test(a|
 function has(role){return S.user?.roles?.includes(role)}
 function feeRole(){return has('principal')||has('accountant')||has('office')}
 function frontDesk(){return (has('accountant')||has('office'))&&!has('principal')}
-function canAddStudents(){return has('principal')||has('teacher')}
+function canAddStudents(){return has('principal')||(has('teacher')&&S.classes.length>0)}
 function attendanceRole(){return has('principal')||has('teacher')||has('office')}
 function studentRole(){return has('principal')||has('accountant')||has('teacher')||has('office')||has('store')}
 async function api(path,method='GET',data=null){
@@ -34,8 +34,7 @@ function welcome(){const u=S.user;const icon=has('principal')?'👋':frontDesk()
 function login(){return `<div class="login-page"><section class="login-card"><div class="brand-icon">🏫</div><h1>Staff sign in</h1><p class="sub">Sign in with your school staff email</p>${S.error?notice(esc(S.error),'error'):''}<form data-form="login">
  ${field('Email address','email','','email','required autocomplete="username" placeholder="staff@school.org"')}${field('Password','password','','password','required autocomplete="current-password"')}
  <button class="btn primary full" type="submit">Sign in →</button></form>
- <div class="login-help">${notice('🔐 This is the real-app sign-in screen. Demo accounts are separate and cannot access Neon. Use credentials created by your school principal.')}
- <p class="help mt"><a href="/preview/" target="_blank" rel="noreferrer">Open the fictional-data demo with sample logins</a></p></div></section></div>`}
+ <p class="help login-help">Use the login your principal created for you. Forgot your password? Ask the principal.</p></section></div>`}
 function topbar(){const current=school();
  const schoolName=current.name;
  const switcher=S.user.is_platform_admin?`<label class="school-switch-label">School <select id="school-switch" aria-label="Select school">${S.schools.map(x=>`<option value="${esc(x.id)}" ${x.id===S.selectedSchoolId?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>`:'';
@@ -94,7 +93,7 @@ function messagesPage(){const M=S.msg,list=M.list,staffAll=has('principal')||has
 }
 async function loadMessages(){S.msg.list=(await api('messages?status='+S.msg.tab)).messages}
 function studentsPage(){const options=S.classes.map(c=>[c.name,c.name]);
- return heading('Students',has('principal')?'Add a single student or import a complete class roster.':has('teacher')?'Add students to your classes one by one, or import your class list.':'Student directory.',canAddStudents()?`<button class="btn primary" data-act="modal" data-modal="student">+ Add student</button>`:'')+`<div class="bar mb">${canAddStudents()?`<button class="btn" data-act="modal" data-modal="import">📄 Import CSV</button><button class="btn" data-act="template">⬇ CSV template</button>`:''}<label class="grow screen-reader" for="student-search">Search students</label><input id="student-search" placeholder="🔍 Search by name or admission…" style="flex:1;min-width:170px;border:1px solid var(--line);border-radius:12px;padding:11px"/></div>
+ return heading('Students',has('principal')?'Add a single student or import a complete class roster.':has('teacher')?(S.classes.length?'Add students to your classes one by one, or import your class list.':'No class is assigned to you yet. Ask the principal to assign your class.'):'Student directory.',canAddStudents()?`<button class="btn primary" data-act="modal" data-modal="student">+ Add student</button>`:'')+`<div class="bar mb">${canAddStudents()?`<button class="btn" data-act="modal" data-modal="import">📄 Import CSV</button><button class="btn" data-act="template">⬇ CSV template</button>`:''}<label class="grow screen-reader" for="student-search">Search students</label><input id="student-search" placeholder="🔍 Search by name or admission…" style="flex:1;min-width:170px;border:1px solid var(--line);border-radius:12px;padding:11px"/></div>
  ${panel('Student directory',`<div id="student-list">${studentList(S.students)}</div>`)}`;
 }
 function studentList(students){return students.length?students.map(s=>`<div class="row"><div><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.admission_number)} · ${esc(s.class_name)}</div></div>${feeRole()?`<button class="btn small" data-act="ledger" data-id="${esc(s.id)}">Ledger</button>`:''}</div>`).join(''):'<div class="empty">No students found yet. Teachers add students to their classes from this page.</div>'}
