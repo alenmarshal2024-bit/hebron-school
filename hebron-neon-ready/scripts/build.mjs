@@ -3,7 +3,6 @@ const cwd=process.cwd(),dist=path.join(cwd,'dist');
 await fs.rm(dist,{force:true,recursive:true});await fs.mkdir(dist,{recursive:true});
 for(const f of await fs.readdir('public'))await fs.copyFile(path.join('public',f),path.join(dist,f));
 await fs.copyFile('server/csv.mjs',path.join(dist,'csv.js'));
-// The old fictional-data demo (preview/) is no longer published: it does not follow the school's real roles.
 // Check all browser JavaScript, server JavaScript and the Cloudflare Worker entry point.
 for(const f of ['public/app.js','server/security.mjs','server/api.mjs','server/csv.mjs','server/finance.mjs','worker/index.mjs','scripts/bootstrap.mjs']){
  const {spawnSync}=await import('node:child_process');const check=spawnSync('node',['--check',f],{encoding:'utf8'});if(check.status!==0)throw Error(`${f} failed syntax check: ${check.stderr}`);
