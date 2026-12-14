@@ -3,12 +3,13 @@ const $=x=>document.querySelector(x),app=$('#app');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const INR=v=>'₹'+(Number(v||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const roleLabel={principal:'Principal',teacher:'Teacher',accountant:'Accountant',store:'Store',office:'Front Office',canteen:'Canteen',sports:'Sports'};
-const S={user:null,view:'dashboard',students:[],classes:[],staff:[],dashboard:null,feeSummary:null,ledger:null,selectedStudent:null,modal:'',pendingImport:[],importPreview:null,inviteResult:null,error:'',notice:'',loading:false};
+const S={schools:[],selectedSchoolId:null,user:null,view:'dashboard',students:[],classes:[],staff:[],dashboard:null,feeSummary:null,ledger:null,selectedStudent:null,modal:'',pendingImport:[],importPreview:null,inviteResult:null,error:'',notice:'',loading:false};
 function has(role){return S.user?.roles?.includes(role)}
 function feeRole(){return has('principal')||has('accountant')}
 function studentRole(){return has('principal')||has('accountant')||has('teacher')||has('office')||has('store')}
 async function api(path,method='GET',data=null){
  const options={method,credentials:'same-origin',headers:{'Accept':'application/json'}};
+ if(S.user?.is_platform_admin&&S.selectedSchoolId)options.headers['X-School-Id']=S.selectedSchoolId;
  if(data!==null){options.headers['Content-Type']='application/json';options.body=JSON.stringify(data)}
  const r=await fetch('/api/'+path.replace(/^\//,''),options);
  let body={};try{body=await r.json()}catch{}
@@ -29,7 +30,11 @@ function login(){return `<div class="login-page"><section class="login-card"><di
  <button class="btn primary full" type="submit">Sign in →</button></form>
  <div class="login-help">${notice('🔐 This is the real-app sign-in screen. Demo accounts are separate and cannot access Neon. Use credentials created by your school principal.')}
  <p class="help mt"><a href="/preview/" target="_blank" rel="noreferrer">Open the fictional-data demo with sample logins</a></p></div></section></div>`}
-function topbar(){return `<header class="topbar"><div class="brand"><div class="brand-icon">🏫</div><div><div class="eyebrow">Hebron School</div><h1>Staff Workspace</h1></div></div><button class="userchip" data-act="navigate" data-page="profile">👤 ${esc(S.user.name)} <span class="sub">⌄</span></button></header>`}
+function topbar(){const current=S.schools.find(x=>x.id===S.selectedSchoolId);
+ const schoolName=current?.name||'School Workspace';
+ const switcher=S.user.is_platform_admin?`<label class="school-switch-label">School <select id="school-switch" aria-label="Select school">${S.schools.map(x=>`<option value="${esc(x.id)}" ${x.id===S.selectedSchoolId?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>`:'';
+ const logo=current?.logo_path?`<img class="school-logo" src="${esc(current.logo_path)}" alt="${esc(schoolName)} logo">`:'<div class="brand-icon">🏫</div>';
+ return `<header class="topbar"><div class="brand">${logo}<div><div class="eyebrow">${esc(schoolName)}</div><h1>Staff Workspace</h1></div></div>${switcher}<button class="userchip" data-act="navigate" data-page="profile">👤 ${esc(S.user.name)} <span class="sub">⌄</span></button></header>`}
 function dashboard(){const d=S.dashboard||{absent_today:0,escalations:[]};if(has('principal')){
 const rows=d.attendance_by_class||[], total=rows.reduce((n,r)=>n+Number(r.total),0), marked=rows.reduce((n,r)=>n+Number(r.marked),0), present=rows.reduce((n,r)=>n+Number(r.present),0), absent=rows.reduce((n,r)=>n+Number(r.absent),0), pct=marked?Math.round(present/marked*100):0;
 const metric=(icon,label,value,tone,detail)=>`<div class="card metric ${tone}"><span class="icon">${icon}</span><div><strong>${value}</strong><p class="label">${label}</p><p class="tiny">${detail}</p></div></div>`;
@@ -109,11 +114,12 @@ async function loadView(){if(!S.user)return render();if(S.user.must_change_passw
  if(S.view==='staff')S.staff=(await api('staff')).staff;
  render();
 }
-async function refreshUser(){try{S.user=(await api('me')).user}catch(e){S.user=null};
+async function refreshUser(){try{S.user=(await api('me')).user; if(S.user?.is_platform_admin){const data=await api('schools');S.schools=data.schools;S.selectedSchoolId=data.selected_school_id;}else{S.schools=[];S.selectedSchoolId=null}}catch(e){S.user=null};
  if(S.user){S.view=has('accountant')&&!has('principal')?'fees':'dashboard';await loadView()}else render();}
 function download(name,text,type='text/csv'){const url=URL.createObjectURL(new Blob([text],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),800)}
 function template(){download('hebron_student_import_template.csv','admission_number,name,class,guardian_name,guardian_phone,preferred_language\nHB2001,"Sample Student",Class 3,"Sample Guardian",+919999999999,en\nHB2002,"Demo Student",Class 4,"Demo Guardian",+919888888888,ml\n')}
 function obj(form){return Object.fromEntries(new FormData(form))}
+app.addEventListener('change',async e=>{if(e.target.id!=='school-switch')return;const id=e.target.value;if(!S.schools.some(x=>x.id===id))return;S.selectedSchoolId=id;S.students=[];S.classes=[];S.staff=[];S.dashboard=null;S.feeSummary=null;S.ledger=null;S.selectedStudent=null;S.importPreview=null;S.pendingImport=[];S.view='dashboard';try{await loadView()}catch(err){toast(err.message,true)}});
 app.addEventListener('click',async e=>{
  const b=e.target.closest('[data-act]');if(!b)return;const act=b.dataset.act;
  try{
@@ -153,7 +159,7 @@ app.addEventListener('input',e=>{if(e.target.id==='student-search'){const q=e.ta
 app.addEventListener('submit',async e=>{
  const form=e.target.closest('form[data-form]');if(!form)return;e.preventDefault();const type=form.dataset.form,params=obj(form);const btn=form.querySelector('button[type=submit],button:not([type])');if(btn)btn.disabled=true;
  try{
-  if(type==='login'){const r=await api('login','POST',params);S.user=r.user;S.error='';S.view=has('accountant')&&!has('principal')?'fees':'dashboard';await loadView();return}
+  if(type==='login'){const r=await api('login','POST',params);S.user=r.user;S.error='';if(S.user.is_platform_admin){const data=await api('schools');S.schools=data.schools;S.selectedSchoolId=data.selected_school_id;}S.view=has('accountant')&&!has('principal')?'fees':'dashboard';await loadView();return}
   if(type==='password'){await api('change-password','POST',params);S.user=(await api('me')).user;await loadView();return toast('Password changed successfully')}
   if(type==='profile'){await api('profile','POST',params);S.user=(await api('me')).user;await loadView();return toast('Profile saved')}
   if(type==='student'){await api('students','POST',params);S.modal='';await loadView();return toast('Student added to the school database')}

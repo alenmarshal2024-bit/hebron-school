@@ -13,9 +13,27 @@ async function actor(db,headers){
   const r=await q(db,`SELECT u.id,u.school_id,u.email,u.name,u.roles,u.status,u.must_change_password,u.profile_complete,u.phone,u.qualification,u.years_experience,u.address,u.subjects
       FROM sessions ss JOIN staff_users u ON u.id=ss.staff_id
       WHERE ss.token_hash=$1 AND ss.revoked_at IS NULL AND ss.expires_at>now() AND u.status <> 'disabled'`,[await tokenHash(token)]);
-  return r.rows[0]||null;
+  const u=r.rows[0];if(!u)return null;
+  // Legacy principal accounts continue to work only for their original school until
+  // the central administrator is explicitly promoted by the operator.
+  const admin=await q(db,'SELECT 1 FROM platform_admins WHERE user_id=$1 AND is_active=true',[u.id]);
+  u.is_platform_admin=admin.rowCount>0;
+  if(u.is_platform_admin){
+    const requested=headers['x-school-id']||headers['X-School-Id'];
+    if(requested){
+      if(!validUUID(requested))return {...u,invalid_school:true};
+      const school=await q(db,'SELECT id FROM schools WHERE id=$1 AND is_active=true',[requested]);
+      if(!school.rowCount)return {...u,invalid_school:true};
+      u.school_id=requested;
+    }
+    u.roles=[...new Set([...u.roles,'principal'])];
+  } else if(headers['x-school-id']||headers['X-School-Id']){
+    // Never trust a school override supplied by a school-bound user.
+    return {...u,invalid_school:true};
+  }
+  return u;
 }
-function actorView(u){return {id:u.id,email:u.email,name:u.name,roles:u.roles,status:u.status,must_change_password:u.must_change_password,profile_complete:u.profile_complete,phone:u.phone,qualification:u.qualification,years_experience:u.years_experience,address:u.address,subjects:u.subjects};}
+function actorView(u){return {id:u.id,email:u.email,name:u.name,roles:u.roles,status:u.status,must_change_password:u.must_change_password,profile_complete:u.profile_complete,phone:u.phone,qualification:u.qualification,years_experience:u.years_experience,address:u.address,subjects:u.subjects,school_id:u.school_id,is_platform_admin:!!u.is_platform_admin};}
 async function audit(db,u,action,entity,entityId=null,details={}){return q(db,'INSERT INTO audit_events(school_id,actor_id,action,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[u.school_id,u.id,action,entity,entityId,JSON.stringify(details)])}
 async function requireClassTeacher(db,u,studentId){
   const r=await q(db,'SELECT s.id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.id=$1 AND s.school_id=$2 AND c.class_teacher_id=$3',[studentId,u.school_id,u.id]);
@@ -80,12 +98,21 @@ export async function handleApi({method,path,headers={},body='',db,env=globalThi
       const u=res.rows[0];
       if(!u||!await verifyPassword(password,u.password_hash))return fail(401,'Incorrect email or password');
       if(needsRehash(u.password_hash))await q(db,'UPDATE staff_users SET password_hash=$1,updated_at=now() WHERE id=$2',[await hashPassword(password),u.id]);
+      const admin=await q(db,'SELECT 1 FROM platform_admins WHERE user_id=$1 AND is_active=true',[u.id]);
+      u.is_platform_admin=admin.rowCount>0;
+      if(u.is_platform_admin)u.roles=[...new Set([...u.roles,'principal'])];
       const token=randomToken();
       await q(db,"INSERT INTO sessions(staff_id,token_hash,expires_at) VALUES($1,$2,now()+interval '7 days')",[u.id,await tokenHash(token)]);
       return reply(200,{user:actorView(u)}, {'Set-Cookie':cookieForSession(token)});
     }
     const user=await actor(db,headers);
     if(!user)return fail(401,'Please sign in');
+    if(user.invalid_school)return fail(403,'School selection is not permitted');
+    if(method==='GET'&&path==='/schools'){
+      if(!user.is_platform_admin)return fail(403,'Central administrator only');
+      const schools=await q(db,'SELECT id,name,timezone,logo_path FROM schools WHERE is_active=true ORDER BY name');
+      return reply(200,{schools:schools.rows,selected_school_id:user.school_id});
+    }
     if(method==='GET'&&path==='/me')return reply(200,{user:actorView(user)});
     if(method==='POST'&&path==='/logout'){
       const token=readCookie(headers.cookie||headers.Cookie);

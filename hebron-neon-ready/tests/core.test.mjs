@@ -158,3 +158,32 @@ test('Dashboard aggregates recorded attendance without counting unmarked student
  const r=await handleApi({method:'GET',path:'/api/dashboard',headers,db});
  assert.equal(r.statusCode,200);const body=JSON.parse(r.body);assert.equal(body.absent_today,2);assert.equal(body.attendance_by_class[0].marked,12);
 });
+
+test('School switching rejects malformed school IDs for central administrator',async()=>{
+ const user={...fakeUser(['principal']),is_platform_admin:true};
+ const db={query:async(sql)=>{
+  if(sql.includes('FROM sessions ss'))return {rows:[user],rowCount:1};
+  if(sql.includes('FROM platform_admins'))return {rows:[{one:1}],rowCount:1};
+  return {rows:[],rowCount:0};
+ }};
+ const result=await handleApi({method:'GET',path:'/api/students',headers:{...headers,'x-school-id':'not-a-uuid'},db});
+ assert.equal(result.statusCode,403);
+});
+test('School-bound users cannot switch schools by sending an ID header',async()=>{
+ const db={query:async(sql)=>{
+  if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(['teacher'])],rowCount:1};
+  if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};
+  return {rows:[],rowCount:0};
+ }};
+ const result=await handleApi({method:'GET',path:'/api/students',headers:{...headers,'x-school-id':'55555555-5555-4555-8555-555555555555'},db});
+ assert.equal(result.statusCode,403);
+});
+test('Central school directory is inaccessible to regular school staff',async()=>{
+ const db={query:async(sql)=>{
+  if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(['teacher'])],rowCount:1};
+  if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};
+  return {rows:[],rowCount:0};
+ }};
+ const result=await handleApi({method:'GET',path:'/api/schools',headers,db});
+ assert.equal(result.statusCode,403);
+});
