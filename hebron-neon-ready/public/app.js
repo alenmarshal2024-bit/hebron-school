@@ -3,7 +3,7 @@ const $=x=>document.querySelector(x),app=$('#app');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const INR=v=>'₹'+(Number(v||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const roleLabel={principal:'Principal',teacher:'Teacher',accountant:'Accountant',store:'Store',office:'Front Office',canteen:'Canteen',sports:'Sports'};
-const S={schools:[],selectedSchoolId:null,user:null,view:'dashboard',students:[],classes:[],staff:[],dashboard:null,feeSummary:null,ledger:null,selectedStudent:null,modal:'',pendingImport:[],importPreview:null,att:{classId:'',date:'',data:null,draft:{}},notes:{},careId:null,payId:null,payLedger:null,feeQuery:'',msg:{tab:'draft',list:[],groupText:''},inviteResult:null,error:'',notice:'',loading:false};
+const S={schools:[],selectedSchoolId:null,user:null,view:'dashboard',students:[],classes:[],staff:[],dashboard:null,feeSummary:null,ledger:null,selectedStudent:null,modal:'',pendingImport:[],importPreview:null,att:{classId:'',date:'',data:null,draft:{}},notes:{},careId:null,editId:null,payId:null,payLedger:null,feeQuery:'',msg:{tab:'draft',list:[],groupText:''},inviteResult:null,error:'',notice:'',loading:false};
 function school(){return S.user?.school||S.schools.find(x=>x.id===S.selectedSchoolId)||{name:'School'}}
 function schoolShort(){return school().name.replace(/\s+(English Medium\s+)?School$/i,'')}
 function applyTheme(){const a=school().accent;const ok=/^#[0-9a-f]{6}$/i.test(a||'');document.documentElement.style.setProperty('--blue',ok?a:'#2563eb');document.title=`${school().name} · Staff Workspace`}
@@ -103,10 +103,20 @@ function studentsPage(){const options=S.classes.map(c=>[c.name,c.name]);
  return heading('Students',has('principal')?'Add a single student or import a complete class roster.':has('teacher')?(S.classes.length?'Add students to your classes one by one, or import your class list.':'No class is assigned to you yet. Ask the principal to assign your class.'):'Student directory.',canAddStudents()?`<button class="btn primary" data-act="modal" data-modal="student">+ Add student</button>`:'')+`<div class="bar mb">${canAddStudents()?`<button class="btn" data-act="modal" data-modal="import">📄 Import CSV</button><button class="btn" data-act="template">⬇ CSV template</button>`:''}<label class="grow screen-reader" for="student-search">Search students</label><input id="student-search" placeholder="🔍 Search by name or admission…" style="flex:1;min-width:170px;border:1px solid var(--line);border-radius:12px;padding:11px"/></div>
  ${panel('Student directory',`<div id="student-list">${studentList(S.students)}</div>`)}`;
 }
-function studentList(students){return students.length?students.map(s=>`<div class="row"><div><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.admission_number)} · ${esc(s.class_name)}</div></div>${feeRole()?`<button class="btn small" data-act="ledger" data-id="${esc(s.id)}">Ledger</button>`:''}</div>`).join(''):'<div class="empty">No students found yet. Teachers add students to their classes from this page.</div>'}
+function canEditStudent(s){return has('principal')||(has('teacher')&&S.classes.some(c=>c.id===s.class_id))}
+function studentList(students){const cur=students.filter(s=>s.status!=='left'),left=students.filter(s=>s.status==='left');
+ const row=s=>`<div class="row student-row ${s.status==='left'?'left':''}">${canEditStudent(s)?`<button class="row-tap" data-act="student-edit" data-id="${esc(s.id)}" aria-label="Edit ${esc(s.name)}">`:'<div class="row-tap">'}<div class="name">${esc(s.name)}${s.status==='left'?' <span class="pill">Left</span>':''}</div><div class="meta">${esc(s.admission_number)}, ${esc(s.class_name)}</div>${canEditStudent(s)?'</button>':'</div>'}${feeRole()?`<button class="btn small" data-act="ledger" data-id="${esc(s.id)}">Ledger</button>`:canEditStudent(s)?'<span class="chev" aria-hidden="true">›</span>':''}</div>`;
+ if(!students.length)return '<div class="empty">No students found yet. Teachers add students to their classes from this page.</div>';
+ return cur.map(row).join('')+(left.length?`<details class="mt"><summary class="tiny">Students who have left (${left.length})</summary>${left.map(row).join('')}</details>`:'')}
+function studentEditSheet(){const s=S.students.find(x=>x.id===S.editId);if(!s)return 'Student not found';const classes=has('principal')?S.classes:S.classes;
+ return `<form data-form="student-edit"><div class="form-grid">${field('Student full name','name',s.name,'text','required')}${field('Admission number','admission_number',s.admission_number,'text','required')}${select('Class','class',classes.map(c=>[c.name,c.name]),s.class_name)}${field('Parent/guardian name','guardian_name',s.guardian_name||'')}${has('principal')?field('Guardian WhatsApp number','guardian_phone',s.guardian_phone||'','tel','placeholder="+9198..."'):''}${select('Parent language','preferred_language',[['en','English'],['ml','Malayalam']],s.preferred_language)}</div>
+ <div class="action-bar in-sheet"><button class="btn primary full">Save changes</button></div></form>
+ <div class="danger-zone">${s.status==='left'?`<button class="btn full" data-act="student-status" data-status="active">Bring back to current students</button>`:`<button class="btn danger full" data-act="student-status" data-status="left">Mark as left the school</button><p class="tiny">Their attendance and fee records stay. They disappear from registers, fee search and parent messages.</p>`}</div>
+ <div class="form-footer"><button class="btn" type="button" data-act="close">Cancel</button></div>`}
+
 function feeData(){return S.feeSummary?.summary||{charges:'0',discounts:'0',collected:'0',collected_today:'0'}}
 function financeSummary(){const f=feeData();const due=BigInt(f.charges)-BigInt(f.discounts),collected=BigInt(f.collected);return `<div class="cards"><div class="card highlight"><span class="icon">💳</span><p class="label">Collected today</p><strong>${INR(f.collected_today)}</strong></div><div class="card"><span class="icon">📊</span><p class="label">Collected overall</p><strong>${INR(f.collected)}</strong></div><div class="card"><span class="icon">🧾</span><p class="label">Fees charged</p><strong>${INR(due)}</strong></div><div class="card"><span class="icon">🟡</span><p class="label">Outstanding</p><strong>${INR(due-collected)}</strong></div></div>`}
-function feeMatches(){const q=S.feeQuery.toLowerCase().trim();if(!q)return [];return S.students.filter(s=>(s.name+' '+s.admission_number+' '+(s.class_name||'')).toLowerCase().includes(q)).slice(0,8)}
+function feeMatches(){const q=S.feeQuery.toLowerCase().trim();if(!q)return [];return S.students.filter(s=>s.status!=='left'&&(s.name+' '+s.admission_number+' '+(s.class_name||'')).toLowerCase().includes(q)).slice(0,8)}
 function feeResults(){const q=S.feeQuery.trim();if(!q)return '<p class="tiny">Type a few letters of the name or the admission number.</p>';const m=feeMatches();
  return m.length?m.map(s=>`<button class="care-row" data-act="pay-open" data-id="${esc(s.id)}"><span class="avatar" aria-hidden="true">${esc(s.name.trim()[0]||'?')}</span><span class="grow"><b>${esc(s.name)}</b><span class="tiny">${esc(s.class_name||'')}, ${esc(s.admission_number)}</span></span><span class="chev" aria-hidden="true">›</span></button>`).join(''):'<p class="tiny">No student matches. Check the spelling or try the admission number.</p>'}
 function feesPage(){const f=feeData();
@@ -114,8 +124,15 @@ function feesPage(){const f=feeData();
  `<section class="panel pay-search"><label class="label" for="fee-q">Find student</label><input id="fee-q" type="search" inputmode="search" autocomplete="off" placeholder="Name or admission number" value="${esc(S.feeQuery)}"><div id="fee-results" class="care-list mt">${feeResults()}</div></section>`+
  `<div class="today-line"><span>Collected today</span><strong>${INR(f.collected_today)}</strong></div>`+
  `<details class="more-figures"><summary>All fee figures</summary>${financeSummary()}</details>`+
+ `<button class="btn full mb" data-act="modal" data-modal="class-charge">🧾 Charge a fee to a whole class</button>`+
  panel('Student ledger',`<div class="field"><label class="label" for="ledger-select">Select student</label><select id="ledger-select"><option value="">Select a student</option>${S.students.map(s=>`<option value="${esc(s.id)}" ${S.selectedStudent===s.id?'selected':''}>${esc(s.name)}, ${esc(s.admission_number)}</option>`).join('')}</select></div><div id="ledger">${ledgerView()}</div>`)}
 function ledgerTotals(v){const due=v.charges.reduce((s,x)=>s+Number(x.amount_paise),0)-v.discounts.reduce((s,x)=>s+Number(x.amount_paise),0),paid=v.payments.filter(x=>x.status==='posted').reduce((s,x)=>s+Number(x.amount_paise),0);return {due,paid,balance:due-paid}}
+function classChargeSheet(){const n=id=>S.students.filter(s=>s.class_id===id&&s.status!=='left').length;
+ return `<form data-form="class-charge">${select('Class','class_id',S.classes.map(c=>[c.id,`${c.name} (${n(c.id)} students)`]))}
+ <p class="label">Fee</p><div class="seg wide mb" role="radiogroup" aria-label="Fee name">${['Tuition','Term fee','Exam fee','Transport'].map((f,i)=>`<label><input type="radio" name="category" value="${f}" ${i===0?'checked':''}><span>${f}</span></label>`).join('')}</div>
+ <div class="form-grid">${field('Amount per student (₹)','amount_rupees','','number','required min="0.01" step="0.01" inputmode="decimal"')}${field('Due date','due_on','','date','required')}</div>
+ <p class="help">Students who already have this fee with the same due date are skipped, so it is safe to press twice.</p>
+ <div class="action-bar in-sheet"><button class="btn primary full">Charge the class</button></div></form>`}
 function paySheet(){const s=S.students.find(x=>x.id===S.payId);if(!s)return 'Student not found';const v=S.payLedger;
  if(!v)return '<p class="sub">Loading balance…</p>';const t=ledgerTotals(v);const pre=t.balance>0?(t.balance/100).toFixed(2):'';
  return `<p class="sub" style="margin-top:-8px">${esc(s.class_name||'')}, ${esc(s.admission_number)}</p>
@@ -131,7 +148,13 @@ function ledgerView(){const v=S.ledger;if(!v)return '<p class="sub">Choose a stu
  <h4 class="mt">Payments</h4>${v.payments.map(x=>`<div class="row"><div><span>${esc(x.payment_method)} · ${esc(x.paid_on)}</span><p class="tiny">${esc(x.status)}</p></div><strong>${INR(x.amount_paise)}</strong></div>`).join('')||'<p class="help">No payments</p>'}
  <button class="btn full mt" data-act="modal" data-modal="charge">+ Add fee charge</button>`;
 }
-function staffPage(){return heading('Staff access & invitations','Create staff logins and revoke access. Email is the primary identifier.',`<button class="btn primary" data-act="modal" data-modal="invite">+ Invite staff</button>`)+panel('Staff accounts',S.staff.length?S.staff.map(s=>`<div class="row"><div><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.email)} · ${esc(s.roles.join(', '))}</div></div><div class="bar"><span class="status ${s.status==='disabled'?'bad':s.status==='invited'?'warn':'good'}">${esc(s.status)}</span>${s.status!=='disabled'&&!s.roles.includes('principal')?`<button class="btn danger small" data-act="disable" data-id="${esc(s.id)}">Remove</button>`:''}</div></div>`).join(''):'<div class="empty">No staff accounts loaded.</div>')+`<p class="help mt">Removing access disables login immediately. Historical teaching and payment records remain intact.</p>`;
+function staffEditSheet(){const u=S.staff.find(x=>x.id===S.editId);if(!u)return 'Staff not found';const ids=new Set(u.class_ids||[]);
+ return `<form data-form="staff-edit"><p class="sub" style="margin-top:-8px">${esc(u.email)}</p><p class="label">Roles</p><div class="chip-box mb">${['teacher','accountant','store','office','canteen','sports'].map(r=>`<label><input type="checkbox" name="role" value="${r}" ${u.roles.includes(r)?'checked':''}>${roleLabel[r]}</label>`).join('')}</div>
+ <p class="label">Classes they can access</p><div class="chip-box mb">${S.classes.map(c=>`<label><input type="checkbox" name="class_id" value="${esc(c.id)}" ${ids.has(c.id)?'checked':''}>${esc(c.name)}</label>`).join('')}</div>
+ ${select('Class teacher of','class_teacher_id',[['','Not a class teacher'],...S.classes.map(c=>[c.id,c.name+(c.class_teacher&&c.class_teacher_id!==u.id?' (now '+c.class_teacher+')':'')])],u.class_teacher_of||'')}
+ <p class="help">Choosing a class here makes them its class teacher and replaces anyone who was. Changes apply the next time they open the app.</p>
+ <div class="form-footer"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary">Save access</button></div></form>`}
+function staffPage(){return heading('Staff access & invitations','Create staff logins and revoke access. Email is the primary identifier.',`<button class="btn primary" data-act="modal" data-modal="invite">+ Invite staff</button>`)+panel('Staff accounts',S.staff.length?S.staff.map(s=>`<div class="row"><div><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.email)} · ${esc(s.roles.join(', '))}</div></div><div class="bar"><span class="status ${s.status==='disabled'?'bad':s.status==='invited'?'warn':'good'}">${esc(s.status)}</span>${s.status!=='disabled'&&!s.roles.includes('principal')?`<button class="btn small" data-act="staff-edit" data-id="${esc(s.id)}">Edit</button><button class="btn danger small" data-act="disable" data-id="${esc(s.id)}">Remove</button>`:''}</div></div>`).join(''):'<div class="empty">No staff accounts loaded.</div>')+`<p class="help mt">Removing access disables login immediately. Historical teaching and payment records remain intact.</p>`;
 }
 function profilePage(){const u=S.user;return heading('My profile','Update your details; only the principal manages role and login email.')+panel('Staff details',notice(`Login: <strong>${esc(u.email)}</strong><br>Roles: <strong>${esc(u.roles.join(', '))}</strong>`)+`<form data-form="profile"><div class="form-grid">${field('Full name','name',u.name,'text','required')}${field('Phone number','phone',u.phone||'','tel')}${field('Qualification','qualification',u.qualification||'')}${field('Teaching experience (years)','years_experience',u.years_experience??0,'number','min="0" max="60"')}${field('Subjects taught','subjects',u.subjects||'')}${field('Address','address',u.address||'')}</div><button class="btn primary">Save profile</button></form>`);
 }
@@ -154,9 +177,12 @@ function modalContent(){const M=S.modal;if(!M)return '';
  if(M==='invite-result')content=notice(`Invitation created.<br><strong>${esc(S.inviteResult?.staff?.email)}</strong><br>Temporary password: <code>${esc(S.inviteResult?.temporary_password)}</code><br>Share privately with the intended staff member. They must change it on first login.`,'warn')+`<div class="form-footer"><button class="btn" data-act="close">Done</button></div>`;
  if(M==='announce')content=`<form data-form="announce">${field('Title','title','','text','required maxlength="120" placeholder="Annual Day celebration"')}${field('Event date (optional)','event_date','','date')}<div class="field"><label class="label" for="ann-body">Message to parents</label><textarea id="ann-body" name="body" required maxlength="1500" placeholder="Time, place, what to bring…"></textarea></div><p class="label">Send to</p><div class="chip-box mb"><label><input type="checkbox" name="all" value="1" checked> All classes</label>${S.classes.map(c=>`<label><input type="checkbox" name="class_id" value="${esc(c.id)}">${esc(c.name)}</label>`).join('')}</div><p class="help">One message per parent phone number, so families with two children get it once.</p><div class="form-footer"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary">Prepare messages</button></div></form>`;
  if(M==='care')content=careSheet();
+ if(M==='student-edit')content=studentEditSheet();
+ if(M==='staff-edit')content=staffEditSheet();
+ if(M==='class-charge')content=classChargeSheet();
  if(M==='pay')content=paySheet();
  if(M==='charge')content=S.selectedStudent?`<form data-form="charge"><p class="help">The selected student is <strong>${esc(S.students.find(x=>x.id===S.selectedStudent)?.name)}</strong></p>${field('Fee category','category','Tuition','text','required')}${field('Amount (₹)','amount_rupees','','number','required min="0.01" step="0.01"')}${field('Due date','due_on','','date')}<div class="form-footer"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary">Save charge</button></div></form>`:'Select a student first';
- const sheetTitle=M==='care'?S.students.find(x=>x.id===S.careId)?.name:M==='pay'?S.students.find(x=>x.id===S.payId)?.name:'';
+ const sheetTitle=M==='care'?S.students.find(x=>x.id===S.careId)?.name:M==='pay'?S.students.find(x=>x.id===S.payId)?.name:M==='student-edit'?'Edit '+(S.students.find(x=>x.id===S.editId)?.name||'student'):M==='staff-edit'?'Edit '+(S.staff.find(x=>x.id===S.editId)?.name||'staff'):M==='class-charge'?'Charge a whole class':'';
  return `<div class="modal-bg" id="modal-bg"><section class="modal" role="dialog" aria-modal="true" aria-label="Dialog"><h3>${esc(sheetTitle||{student:'Add a student',import:'Import students',invite:'Invite staff', announce:'New event announcement', 'invite-result':'Invitation created',charge:'New fee charge'}[M]||'Details')}</h3>${content}</section></div>`;
 }
 function onboarding(){const u=S.user;
@@ -184,7 +210,7 @@ async function loadView(){if(!S.user)return render();if(S.user.must_change_passw
  if(S.view==='teacher'){S.notes={};for(const x of (await api('observations/today')).notes)(S.notes[x.student_id]||={})[x.kind]=x.outcome}
  if(S.view==='messages')await loadMessages();
  if(S.view==='fees')S.feeSummary=await api('fees/summary');
- if(S.view==='staff')S.staff=(await api('staff')).staff;
+ if(S.view==='staff'){const r=await Promise.all([api('staff'),api('classes')]);S.staff=r[0].staff;S.classes=r[1].classes}
  render();
 }
 async function landing(){if(!has('teacher')||has('principal'))return frontDesk()?'fees':'dashboard';
@@ -210,6 +236,11 @@ app.addEventListener('click',async e=>{
   if(act==='msg-send'){api('messages/'+b.dataset.id+'/status','POST',{status:'sent'}).then(async()=>{S.msg.list=S.msg.list.filter(x=>x.id!==b.dataset.id);render();toast('Marked as sent')}).catch(x=>toast(x.message,true));return}
   if(act==='msg-status'){await api('messages/'+b.dataset.id+'/status','POST',{status:b.dataset.status});await loadMessages();render();return toast(b.dataset.status==='skipped'?'Message skipped':'Moved back to Ready to send')}
   if(act==='msg-copy-group'){await navigator.clipboard.writeText(S.msg.groupText).catch(()=>{});return toast('Copied — paste it into the class WhatsApp group')}
+  if(act==='student-edit'){S.editId=b.dataset.id;S.modal='student-edit';render();return}
+  if(act==='staff-edit'){S.editId=b.dataset.id;if(!S.classes.length)S.classes=(await api('classes')).classes;S.modal='staff-edit';render();return}
+  if(act==='student-status'){const st=b.dataset.status,s=S.students.find(x=>x.id===S.editId);
+    if(st==='left'&&!confirm(`Mark ${s?.name||'this student'} as left the school? Their records are kept.`))return;
+    await api('students/'+S.editId,'PATCH',{status:st});S.modal='';await loadView();return toast(st==='left'?`${s?.name} marked as left`:`${s?.name} is back in current students`)}
   if(act==='pay-open'){S.payId=b.dataset.id;S.payLedger=null;S.pendingPaymentKey=null;S.modal='pay';render();S.payLedger=await api('fees/students/'+S.payId);render();$('#pay-amt')?.focus();return}
   if(act==='care-open'){S.careId=b.dataset.id;S.modal='care';render();return}
   if(act==='care-note'){const k=b.dataset.kind,cur=(S.notes[S.careId]||{})[k],v=cur===b.dataset.outcome?'not_observed':b.dataset.outcome;
@@ -270,6 +301,11 @@ app.addEventListener('submit',async e=>{
   if(type==='announce'){const fd=new FormData(form);const all=fd.get('all');const ids=all?[]:fd.getAll('class_id');if(!all&&!ids.length)throw Error('Choose All classes or at least one class');
     const r=await api('announcements','POST',{title:fd.get('title'),body:fd.get('body'),event_date:fd.get('event_date')||null,class_ids:ids});S.modal='';S.msg.tab='draft';S.msg.groupText=r.group_text;await loadMessages();render();
     return toast(`${r.created} parent message${r.created===1?'':'s'} ready to send${r.no_phone?` · ${r.no_phone} invalid numbers`:''}`)}
+  if(type==='student-edit'){await api('students/'+S.editId,'PATCH',params);S.modal='';await loadView();return toast('Student details saved')}
+  if(type==='staff-edit'){const fd=new FormData(form);const roles=fd.getAll('role');if(!roles.length)throw Error('Choose at least one role');
+    await api('staff/'+S.editId,'PATCH',{roles,class_ids:fd.getAll('class_id'),class_teacher_id:fd.get('class_teacher_id')||null});S.modal='';await loadView();return toast('Staff access updated')}
+  if(type==='class-charge'){const r=await api('fees/charge/class','POST',params);S.modal='';await loadView();
+    return toast(r.charged?`${params.category} charged to ${r.charged} student${r.charged>1?'s':''} in ${r.class}${r.skipped?`; ${r.skipped} already had it`:''}`:`Everyone in ${r.class} already has this fee`)}
   if(type==='care-comment'){if(!String(params.comments||'').trim())throw Error('Write a note first');await api('observations','POST',{student_id:S.careId,kind:'outcome',outcome:'good',comments:params.comments});form.reset();return toast('Note saved for parents')}
   if(type==='observation'){await api('observations','POST',params);form.reset();return toast('Observation saved for your class student')}
   if(type==='escalation'){await api('escalations','POST',params);form.reset();return toast('Escalation shared with principal')}

@@ -129,11 +129,11 @@ async function explainClassErrors(db,u,rows){
 async function readStudents(db,u){
   const principal=u.roles.includes('principal');const teacher=u.roles.includes('teacher');
   const query=teacher&&!principal&&!authorized(u.roles,'fees')&&!u.roles.includes('store')&&!u.roles.includes('office')?
-   `SELECT s.id,s.name,s.admission_number,c.name AS class_name,s.class_id,s.guardian_name,s.guardian_phone,s.preferred_language,s.whatsapp_consent
+   `SELECT s.id,s.name,s.admission_number,c.name AS class_name,s.class_id,s.guardian_name,s.guardian_phone,s.preferred_language,s.whatsapp_consent,s.status
       FROM students s JOIN classes c ON c.id=s.class_id
-      WHERE s.school_id=$1 AND (c.class_teacher_id=$2 OR EXISTS(SELECT 1 FROM staff_class_assignments a WHERE a.class_id=c.id AND a.staff_id=$2)) ORDER BY c.name,s.name`:
-   `SELECT s.id,s.name,s.admission_number,c.name AS class_name,s.class_id,s.guardian_name,s.guardian_phone,s.preferred_language,s.whatsapp_consent
-      FROM students s JOIN classes c ON c.id=s.class_id WHERE s.school_id=$1 ORDER BY c.name,s.name`;
+      WHERE s.school_id=$1 AND s.status='active' AND (c.class_teacher_id=$2 OR EXISTS(SELECT 1 FROM staff_class_assignments a WHERE a.class_id=c.id AND a.staff_id=$2)) ORDER BY c.name,s.name`:
+   `SELECT s.id,s.name,s.admission_number,c.name AS class_name,s.class_id,s.guardian_name,s.guardian_phone,s.preferred_language,s.whatsapp_consent,s.status
+      FROM students s JOIN classes c ON c.id=s.class_id WHERE s.school_id=$1 ORDER BY (s.status<>'active'),c.name,s.name`;
   const params=query.includes('c.class_teacher_id=$2')?[u.school_id,u.id]:[u.school_id];
   const r=await q(db,query,params);
   // Teachers and store staff should not receive guardian phone numbers unless explicitly authorized.
@@ -282,7 +282,10 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     }
     if(method==='GET'&&path==='/staff'){
       if(!user.roles.includes('principal'))return fail(403,'Only principal may manage staff');
-      const r=await q(db,'SELECT id,email,name,roles,status,profile_complete,must_change_password FROM staff_users WHERE school_id=$1 ORDER BY name',[user.school_id]);
+      const r=await q(db,`SELECT u.id,u.email,u.name,u.roles,u.status,u.profile_complete,u.must_change_password,
+          COALESCE((SELECT array_agg(a.class_id) FROM staff_class_assignments a WHERE a.staff_id=u.id),'{}') AS class_ids,
+          (SELECT c.id FROM classes c WHERE c.class_teacher_id=u.id AND c.school_id=u.school_id LIMIT 1) AS class_teacher_of
+        FROM staff_users u WHERE u.school_id=$1 ORDER BY u.name`,[user.school_id]);
       return reply(200,{staff:r.rows});
     }
     if(method==='POST'&&path==='/staff/invite'){
@@ -309,6 +312,26 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
     if(method==='PATCH'&&/^\/staff\/[0-9a-f-]+$/.test(path)){
       if(!user.roles.includes('principal'))return fail(403,'Only principal may change access');
       const id=path.split('/').pop();if(!validUUID(id)||id===user.id)return fail(422,'Cannot disable your own account');
+      if(input.status===undefined&&Array.isArray(input.roles)){
+        const roles=input.roles,classIds=Array.isArray(input.class_ids)?[...new Set(input.class_ids)]:[];let ct=input.class_teacher_id||null;
+        if(!roles.length||!roles.every(r=>ROLES.has(r))||roles.includes('principal')||classIds.length>30||!classIds.every(validUUID)||(ct&&!validUUID(ct)))return fail(422,'Invalid roles or classes');
+        if(ct&&!classIds.includes(ct))classIds.push(ct);
+        const conn=await db.connect();
+        try{
+          await conn.query('BEGIN');
+          const t=(await conn.query("UPDATE staff_users SET roles=$1,updated_at=now() WHERE id=$2 AND school_id=$3 AND NOT ('principal'=ANY(roles)) RETURNING id",[roles,id,user.school_id])).rows[0];
+          if(!t){await conn.query('ROLLBACK');return fail(404,'Staff not found or protected');}
+          const ok=(await conn.query('SELECT count(*)::int AS n FROM classes WHERE id=ANY($1::uuid[]) AND school_id=$2',[classIds,user.school_id])).rows[0].n;
+          if(ok!==classIds.length){await conn.query('ROLLBACK');return fail(422,'One of the selected classes does not belong to this school');}
+          await conn.query('DELETE FROM staff_class_assignments WHERE staff_id=$1',[id]);
+          for(const c of classIds)await conn.query('INSERT INTO staff_class_assignments(staff_id,class_id) VALUES($1,$2)',[id,c]);
+          await conn.query('UPDATE classes SET class_teacher_id=NULL WHERE class_teacher_id=$1 AND school_id=$2',[id,user.school_id]);
+          if(ct&&roles.includes('teacher'))await conn.query('UPDATE classes SET class_teacher_id=$1 WHERE id=$2 AND school_id=$3',[id,ct,user.school_id]);
+          await conn.query('INSERT INTO audit_events(school_id,actor_id,entity_type,entity_id,action) VALUES($1,$2,$3,$4,$5)',[user.school_id,user.id,'staff',id,'staff_access_changed']);
+          await conn.query('COMMIT');
+        }catch(err){await conn.query('ROLLBACK').catch(()=>{});throw err}finally{conn.release()}
+        return reply(200,{ok:true});
+      }
       if(input.status!=='disabled')return fail(422,'Only account deactivation is supported here');
       const r=await q(db,"UPDATE staff_users SET status='disabled',updated_at=now() WHERE id=$1 AND school_id=$2 AND NOT ('principal'=ANY(roles)) RETURNING id",[id,user.school_id]);
       if(!r.rowCount)return fail(404,'Staff not found or protected');
@@ -334,6 +357,50 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
       const discounts=(await q(db,'SELECT id,reason,amount_paise FROM fee_discounts WHERE student_id=$1',[id])).rows;
       const payments=(await q(db,'SELECT id,amount_paise,paid_on,payment_method,reference,status FROM fee_payments WHERE student_id=$1 ORDER BY paid_on DESC',[id])).rows;
       return reply(200,{student,charges,discounts,payments});
+    }
+    if(method==='PATCH'&&/^\/students\/[0-9a-f-]+$/.test(path)){
+      // Fix a student's details, move them to another class, or mark them as left (records are kept).
+      const id=path.split('/').pop();if(!validUUID(id))return fail(422,'Invalid student');
+      const principal=user.roles.includes('principal');
+      const cur=(await q(db,`SELECT s.*,c.name AS class_name,c.class_teacher_id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.id=$1 AND s.school_id=$2`,[id,user.school_id])).rows[0];
+      if(!cur)return fail(404,'Student not found');
+      const allowed=await studentClassesFor(db,user);if(!allowed)return fail(403,'Only teachers and the principal can change students');
+      if(!principal&&!allowed.some(c=>c.id===cur.class_id))return fail(403,'You can only change students in your own classes');
+      if(input.status!==undefined){
+        if(!['active','left'].includes(input.status))return fail(422,'Status must be active or left');
+        await q(db,'UPDATE students SET status=$1,updated_at=now() WHERE id=$2 AND school_id=$3',[input.status,id,user.school_id]);
+        await audit(db,user,input.status==='left'?'student_marked_left':'student_restored','student',id);
+        return reply(200,{ok:true});
+      }
+      // Teachers never receive parent phone numbers, so they cannot change them either.
+      const merged={name:cur.name,admission_number:cur.admission_number,class:cur.class_name,guardian_name:cur.guardian_name||'',guardian_phone:cur.guardian_phone||'',preferred_language:cur.preferred_language,...input};
+      if(!principal)merged.guardian_phone=cur.guardian_phone||'';
+      const v=validateStudent(merged);if(v.error)return fail(422,v.error);const st=v.value;
+      const cls=allowed.find(c=>c.name.toLowerCase()===st.class.toLowerCase());if(!cls)return fail(422,principal?'Class not found':'You can only move students between your own classes');
+      try{
+        await q(db,`UPDATE students SET name=$1,admission_number=$2,class_id=$3,guardian_name=NULLIF($4,''),guardian_phone=NULLIF($5,''),preferred_language=$6,updated_at=now() WHERE id=$7 AND school_id=$8`,
+          [st.name,st.admission_number,cls.id,st.guardian_name,st.guardian_phone,st.preferred_language,id,user.school_id]);
+      }catch(e){if(e.code==='23505')return fail(409,'Another student already has this admission number');throw e}
+      await audit(db,user,'student_updated','student',id,{class_changed:cls.id!==cur.class_id});
+      return reply(200,{ok:true});
+    }
+    if(method==='POST'&&path==='/fees/charge/class'){
+      // One fee for every current student in a class. Students already charged the same fee (same name and due date) are skipped,
+      // so pressing the button twice never double-charges anyone.
+      if(!authorized(user.roles,'fees'))return fail(403,'Financial access denied');
+      const classId=String(input.class_id||'');const amt=toPaise(input.amount_rupees);const cat=String(input.category||'').trim().slice(0,80);
+      if(!validUUID(classId)||!cat)return fail(422,'Choose a class and a fee name');
+      if(input.due_on&&!isDate(input.due_on))return fail(422,'Invalid due date');
+      const cls=(await q(db,'SELECT id,name FROM classes WHERE id=$1 AND school_id=$2',[classId,user.school_id])).rows[0];if(!cls)return fail(404,'Class not found');
+      const due=input.due_on||null;
+      const r=await q(db,`INSERT INTO fee_charges(student_id,category,amount_paise,due_on,created_by)
+        SELECT s.id,$3,$4,$5::date,$6 FROM students s
+        WHERE s.class_id=$1 AND s.school_id=$2 AND s.status='active'
+          AND NOT EXISTS(SELECT 1 FROM fee_charges f WHERE f.student_id=s.id AND lower(f.category)=lower($3) AND f.due_on IS NOT DISTINCT FROM $5::date)
+        RETURNING id`,[cls.id,user.school_id,cat,amt,due,user.id]);
+      const total=(await q(db,"SELECT count(*)::int AS n FROM students WHERE class_id=$1 AND school_id=$2 AND status='active'",[cls.id,user.school_id])).rows[0].n;
+      await audit(db,user,'class_fee_charged','class',cls.id,{category:cat,amount_paise:amt,charged:r.rowCount});
+      return reply(201,{charged:r.rowCount,skipped:total-r.rowCount,class:cls.name});
     }
     if(method==='POST'&&path==='/fees/charge'){
       if(!authorized(user.roles,'fees'))return fail(403,'Financial access denied');

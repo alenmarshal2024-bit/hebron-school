@@ -242,3 +242,13 @@ test("Today's class notes are only for teachers",async()=>{
  assert.equal((await handleApi({method:'GET',path:'/api/observations/today',headers,db:db(['office'])})).statusCode,403);
  const ok=await handleApi({method:'GET',path:'/api/observations/today',headers,db:db(['teacher'])});assert.equal(ok.statusCode,200);assert.deepEqual(JSON.parse(ok.body).notes,[]);
 });
+test('Edit students: front office cannot; bad status is rejected; class fee needs fee access',async()=>{
+ const sid='66666666-6666-4666-8666-666666666666',cid='33333333-3333-4333-8333-333333333333';
+ const db=r=>({query:async(sql)=>{if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(r)],rowCount:1};if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};
+  if(sql.includes('FROM students s JOIN classes c ON c.id=s.class_id WHERE s.id=$1'))return {rows:[{id:sid,class_id:cid,class_name:'Class 3',name:'A B',admission_number:'HB1',preferred_language:'en'}],rowCount:1};
+  if(sql.includes('SELECT id,name FROM classes WHERE school_id=$1'))return {rows:[{id:cid,name:'Class 3'}],rowCount:1};return {rows:[],rowCount:0}}});
+ assert.equal((await handleApi({method:'PATCH',path:'/api/students/'+sid,headers,body:'{"name":"New Name"}',db:db(['office'])})).statusCode,403);
+ assert.equal((await handleApi({method:'PATCH',path:'/api/students/'+sid,headers,body:'{"status":"deleted"}',db:db(['principal'])})).statusCode,422);
+ assert.equal((await handleApi({method:'POST',path:'/api/fees/charge/class',headers,body:JSON.stringify({class_id:cid,category:'Tuition',amount_rupees:'100'}),db:db(['teacher'])})).statusCode,403);
+ assert.equal((await handleApi({method:'PATCH',path:'/api/staff/'+sid,headers,body:'{"roles":["principal"],"class_ids":[]}',db:db(['principal'])})).statusCode,422);
+});

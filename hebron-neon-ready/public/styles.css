@@ -105,3 +105,10 @@ input,select,textarea{font-size:16px}
 @media(max-width:700px){.msg-card .bar{flex-wrap:nowrap}.msg-split{gap:12px}}
 @media(max-width:700px){.msg-split.has-drafts>section:last-child{order:-1}}
 .care-grid{margin-top:6px}.care-item+.care-item{padding-top:2px}
+/* tappable student rows + edit sheets */
+.student-row{gap:10px}
+.row-tap{flex:1;min-width:0;display:block;text-align:left;background:none;border:0;padding:6px 0;font:inherit;color:inherit;cursor:pointer;min-height:44px}
+button.row-tap:focus-visible{outline:3px solid var(--blue);outline-offset:2px;border-radius:8px}
+.student-row.left{opacity:.65}
+.danger-zone{margin-top:18px;padding-top:16px;border-top:1px solid var(--line);display:grid;gap:6px}
+.chip-box label{min-height:44px;display:inline-flex;align-items:center}
