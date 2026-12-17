@@ -237,3 +237,8 @@ test('Roles: principal views but cannot mark attendance; only principal messages
  const tfees=await handleApi({method:'GET',path:'/api/fees/summary',headers,db:dbFor(['teacher'])});assert.equal(tfees.statusCode,403);
  const officeAdd=await handleApi({method:'POST',path:'/api/students',headers,body:JSON.stringify({name:'New Kid',admission_number:'HB9',class:'Class 3'}),db:dbFor(['office'])});assert.equal(officeAdd.statusCode,403);
 });
+test("Today's class notes are only for teachers",async()=>{
+ const db=r=>({query:async(sql)=>{if(sql.includes('FROM sessions ss'))return {rows:[fakeUser(r)],rowCount:1};if(sql.includes('FROM platform_admins'))return {rows:[],rowCount:0};return {rows:[],rowCount:0}}});
+ assert.equal((await handleApi({method:'GET',path:'/api/observations/today',headers,db:db(['office'])})).statusCode,403);
+ const ok=await handleApi({method:'GET',path:'/api/observations/today',headers,db:db(['teacher'])});assert.equal(ok.statusCode,200);assert.deepEqual(JSON.parse(ok.body).notes,[]);
+});

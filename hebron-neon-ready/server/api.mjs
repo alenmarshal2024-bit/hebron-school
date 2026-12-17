@@ -445,7 +445,8 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
         const by=new Map();
         for(const x of r.rows){const g=by.get(x.id)||{st:x,latest:{},comments:[],teacher:x.teacher};
           if(x.kind==='attendance'){g.latest.attendance=x.att==='late'?'Arrival: Came late today':'Attendance: Half day today';}
-          else if(x.outcome!=='not_observed'){g.latest[x.kind]=`${OBS_LABEL[x.kind]||x.kind}: ${OUTCOME_LABEL[x.outcome]||x.outcome}`;if(x.comments)g.comments.push(String(x.comments).trim());}
+          else if(x.outcome==='not_observed'){delete g.latest[x.kind];}
+          else{g.latest[x.kind]=`${OBS_LABEL[x.kind]||x.kind}: ${OUTCOME_LABEL[x.outcome]||x.outcome}`;if(x.comments)g.comments.push(String(x.comments).trim());}
           if(x.kind!=='attendance'&&x.teacher)g.teacher=x.teacher;by.set(x.id,g);}
         for(const g of by.values()){
           const lines=Object.values(g.latest);if(!lines.length)continue;
@@ -504,6 +505,15 @@ export async function handleApi({method,path,query='',headers={},body='',db,env=
         VALUES($1,$2,$3,$4,$5) RETURNING id`,[input.student_id,user.id,title,details,input.urgency==='high'?'high':'normal']);
       await audit(db,user,'escalation_opened','escalation',r.rows[0].id);
       return reply(201,{ok:true});
+    }
+    if(method==='GET'&&path==='/observations/today'){
+      if(!user.roles.includes('teacher'))return fail(403,'Teacher access required');
+      // Latest note per student and category today, for the class teacher's own students.
+      const r=await q(db,`SELECT DISTINCT ON (o.student_id,o.kind) o.student_id,o.kind,o.outcome
+        FROM student_observations o JOIN students s ON s.id=o.student_id JOIN classes c ON c.id=s.class_id
+        WHERE s.school_id=$1 AND c.class_teacher_id=$2 AND o.on_date=$3
+        ORDER BY o.student_id,o.kind,o.created_at DESC`,[user.school_id,user.id,today()]);
+      return reply(200,{notes:r.rows});
     }
     if(method==='POST'&&path==='/observations'){
       if(!authorized(user.roles,'observation'))return fail(403,'Teacher access required');

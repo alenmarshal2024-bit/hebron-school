@@ -31,3 +31,77 @@ details summary{cursor:pointer;margin-top:6px}a.btn{text-decoration:none}
 .school-switch-label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:750;color:#3f526b}.school-switch-label select{border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-weight:700;background:#fff;min-width:200px}
 @media(min-width:1050px){.nav{background:color-mix(in srgb,var(--blue) 28%,#0d1830)}}
 .att-btn:disabled{opacity:1;cursor:default}.att-btn:disabled:not(.on){opacity:.45}
+/* ===== Phone-first: fewer taps, thumb-reachable actions ===== */
+input,select,textarea{font-size:16px}
+.desk-only{display:none!important}
+@media(min-width:1050px){.desk-only{display:flex!important}}
+.app>.shell{padding-bottom:calc(150px + env(safe-area-inset-bottom))}
+@media(min-width:1050px){.app>.shell{padding-bottom:45px}}
+/* compact header on phones */
+@media(max-width:700px){
+ .topbar{margin:0 0 14px;padding-bottom:12px;gap:8px}
+ .topbar .brand-icon,.topbar .school-logo{width:38px;height:38px;font-size:20px;border-radius:12px;margin:0}
+ .topbar h1{font-size:16px}.topbar .eyebrow{font-size:10px}
+ .topbar .userchip{padding:8px 12px;font-size:13px;max-width:130px}
+ .heading{margin-bottom:12px}.heading h2{font-size:24px}
+}
+/* sticky primary action sits just above the bottom tab bar */
+.action-bar{position:sticky;bottom:calc(84px + env(safe-area-inset-bottom));z-index:6;margin:16px -6px 0;padding:10px 6px;background:linear-gradient(to top,var(--pale) 70%,transparent)}
+.action-bar .btn{min-height:54px;font-size:16px;box-shadow:0 8px 24px color-mix(in srgb,var(--blue) 30%,transparent)}
+@media(min-width:1050px){.action-bar{bottom:16px}}
+.action-bar.in-sheet{bottom:0;margin:18px 0 0;padding:10px 0 0;background:linear-gradient(to top,#fff 75%,transparent)}
+/* attendance: big letters, one line per student */
+.att-btn{width:44px;height:44px;font-size:15px}
+.att-row.implicit .att-btn.on{background:#dcfce7;border-color:#86efac;color:#15803d}
+.att-hint{font-size:14px;color:var(--muted)}
+@media(max-width:700px){
+ .att-row{flex-wrap:nowrap}.att-row .name{font-size:15px}.att-row .meta{display:none}
+ .att-buttons{gap:5px}.att-btn{width:42px;height:44px}
+ .att-summary{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:6px}
+ .att-summary .metric{flex-direction:column;align-items:flex-start;padding:10px;gap:2px}
+ .att-summary .metric .icon{display:none}.att-summary .metric strong{font-size:22px}.att-summary .metric .label{font-size:11px}
+}
+/* bottom sheets on phones */
+@media(max-width:700px){
+ .modal-bg{align-items:end;padding:0}
+ .modal{width:100%;max-height:92dvh;border-radius:22px 22px 0 0;padding:20px 18px calc(18px + env(safe-area-inset-bottom));animation:sheet .22s ease-out}
+ .modal::before{content:"";display:block;width:40px;height:5px;border-radius:9px;background:#cbd5e1;margin:-8px auto 14px}
+}
+@keyframes sheet{from{transform:translateY(40px);opacity:.6}}
+/* tappable student rows (My class, fee search) */
+.care-list{display:grid;gap:8px}
+.care-row{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:10px 14px;border:1px solid var(--line);border-radius:16px;background:#fff;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.care-row:active{background:#eff6ff}
+.care-row .grow{display:flex;flex-direction:column;gap:4px;min-width:0}
+.care-row b{font-size:15px}
+.avatar{flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--blue) 14%,#fff);color:var(--blue);font-weight:800}
+.chev{font-size:24px;color:#94a3b8;margin-left:auto}
+.pill{align-self:flex-start;font-size:12px;padding:3px 9px;border-radius:999px;background:#f1f5f9;color:#64748b}
+.pill.good{background:#dcfce7;color:#166534}.pill.warn{background:#fef3c7;color:#92400e}
+.care-grid{display:grid;gap:12px}
+.care-item{display:grid;gap:6px}
+.care-label{font-weight:700;font-size:14px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.seg button,.seg label span{display:flex;align-items:center;justify-content:center;min-height:48px;border:1.5px solid var(--line);border-radius:14px;background:#fff;font:inherit;font-weight:700;font-size:15px;color:#334155;cursor:pointer;text-align:center;padding:6px}
+.seg button.on.good{background:#dcfce7;border-color:#22c55e;color:#166534}
+.seg button.on.bad{background:#fef3c7;border-color:#f59e0b;color:#92400e}
+.seg.wide{grid-template-columns:repeat(4,minmax(0,1fr))}
+.seg label{position:relative}
+.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg input:checked+span{background:var(--blue);border-color:var(--blue);color:#fff}
+.seg input:focus-visible+span,.seg button:focus-visible,.care-row:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+/* fees */
+.pay-search input{width:100%;min-height:52px;padding:12px 14px;border:1.5px solid #c9d5ea;border-radius:14px;margin-top:6px}
+.pay-search input:focus{outline:3px solid color-mix(in srgb,var(--blue) 35%,transparent);border-color:var(--blue)}
+.today-line{display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;padding:14px 18px;border-radius:16px;background:var(--blue);color:#fff}
+.today-line strong{font-size:22px}
+.more-figures{margin-bottom:16px}.more-figures summary{cursor:pointer;color:var(--muted);font-size:14px;padding:8px 0}
+.pay-balance{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-radius:14px;background:#f1f5f9;margin-bottom:14px}
+.pay-balance strong{font-size:22px}.pay-balance.owed{background:#fef3c7}
+.big-input{font-size:28px!important;font-weight:800;min-height:60px}
+.modal details summary{cursor:pointer;padding:6px 0}
+/* parent messages: one big send per card */
+.btn.send{flex:1;justify-content:center;min-height:48px}
+@media(max-width:700px){.msg-card .bar{flex-wrap:nowrap}.msg-split{gap:12px}}
+@media(max-width:700px){.msg-split.has-drafts>section:last-child{order:-1}}
+.care-grid{margin-top:6px}.care-item+.care-item{padding-top:2px}
